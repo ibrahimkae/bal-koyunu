@@ -22,6 +22,7 @@ interface GameHUDProps {
   respawnTimer?: number;
   edibleSpecies?: string[];
   characterName?: string;
+  evolutionFeastTimer?: number;
   hasShield: boolean;
   activeAbilities: AbilityType[];
   canDash: boolean;
@@ -57,6 +58,7 @@ export function GameHUD({
   respawnTimer = 0,
   edibleSpecies = [],
   characterName = 'Oyuncu Balığı',
+  evolutionFeastTimer = 0,
   hasShield,
   activeAbilities,
   canDash,
@@ -90,7 +92,7 @@ export function GameHUD({
       {/* ÜST BAR (Skor, Süre, Pause, Tier Büyüme Barı) */}
       <div className="flex flex-col gap-2 pointer-events-auto">
         {/* Üst Bilgi Satırı */}
-        <div className="flex items-center justify-between bg-slate-900/80 backdrop-blur-md px-3 py-2 rounded-2xl border border-slate-700/60 shadow-lg">
+        <div className="flex items-center justify-between bg-slate-900/80 px-3 py-2 rounded-2xl border border-slate-700/60 shadow-lg">
           {/* Pause Butonu ve Bölüm Etiketi */}
           <div className="flex items-center gap-2">
             <button
@@ -148,7 +150,7 @@ export function GameHUD({
 
         {/* BOSS CAN ÇUBUĞU (BOSS BÖLÜMLERİ İÇİN) */}
         {bossHP !== undefined && bossMaxHP !== undefined && bossMaxHP > 0 && (
-          <div className="bg-gradient-to-r from-red-950/90 via-rose-950/90 to-amber-950/90 backdrop-blur-md px-3 py-2 rounded-2xl border border-rose-500/80 shadow-2xl flex flex-col gap-1 animate-pulse">
+          <div className="bg-gradient-to-r from-red-950/90 via-rose-950/90 to-amber-950/90 px-3 py-2 rounded-2xl border border-rose-500/80 shadow-2xl flex flex-col gap-1">
             <div className="flex items-center justify-between text-xs font-black text-rose-300">
               <span className="flex items-center gap-1.5">
                 <span className="text-base">👑</span>
@@ -158,6 +160,9 @@ export function GameHUD({
                 {Math.max(0, bossHP)} / {bossMaxHP} HP
               </span>
             </div>
+            <p className="text-[9px] font-bold uppercase tracking-wider text-amber-200/80">
+              Arkasına geç • Parlayan kuyruğu ısır
+            </p>
             <div className="w-full h-3 bg-slate-950 rounded-full overflow-hidden border border-rose-500/50 p-0.5">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-rose-500 via-amber-400 to-yellow-300 transition-all duration-300 shadow-md"
@@ -168,7 +173,7 @@ export function GameHUD({
         )}
 
         {/* TIER BÜYÜME VE XP ÇUBUĞU */}
-        <div className="bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700/60 flex items-center gap-2 shadow">
+        <div className="bg-slate-900/80 px-3 py-1.5 rounded-xl border border-slate-700/60 flex items-center gap-2 shadow">
           <div className="max-w-28 shrink-0 rounded-lg border border-cyan-500/50 bg-cyan-950 px-2 py-1 leading-none text-cyan-300">
             <span className="block truncate text-[8px] font-black uppercase tracking-wide text-cyan-200/70">
               {characterName}
@@ -195,6 +200,16 @@ export function GameHUD({
           <div className="hud-menu flex items-center gap-1.5 self-start rounded-full border border-emerald-400/30 bg-emerald-950/75 px-2.5 py-1 text-[9px] font-bold text-emerald-200 shadow-md">
             <FishSymbol className="h-3 w-3" />
             <span>Menü: {edibleSpecies.join(' • ')}</span>
+          </div>
+        )}
+
+        {evolutionFeastTimer > 0 && (
+          <div className="flex w-fit items-center gap-1.5 rounded-full border border-purple-300/50 bg-purple-950/85 px-2.5 py-1 text-[10px] font-black text-purple-100 shadow-lg shadow-purple-950/40">
+            <span>⚡</span>
+            <span>Denizanası avı</span>
+            <span className="font-mono text-purple-300">
+              {evolutionFeastTimer.toFixed(1)}s
+            </span>
           </div>
         )}
 
@@ -242,7 +257,7 @@ export function GameHUD({
           )}
 
           {activeAbilities.length > 0 && (
-            <div className="flex items-center gap-1 bg-slate-900/80 backdrop-blur-md p-1.5 rounded-xl border border-slate-700/60">
+            <div className="flex items-center gap-1 bg-slate-900/80 p-1.5 rounded-xl border border-slate-700/60">
               {activeAbilities.map((abId) => {
                 const def = ABILITIES.find((a) => a.id === abId);
                 if (!def) return null;
@@ -269,7 +284,7 @@ export function GameHUD({
             disabled={!canDash}
             className={`relative w-18 h-18 rounded-full flex flex-col items-center justify-center border-2 transition-all active:scale-90 shadow-2xl overflow-hidden ${
               canDash
-                ? 'bg-gradient-to-tr from-amber-500 via-sky-500 to-cyan-400 border-white text-white shadow-cyan-500/50 hover:brightness-110 animate-pulse'
+                ? 'bg-gradient-to-tr from-amber-500 via-sky-500 to-cyan-400 border-white text-white shadow-cyan-500/50 hover:brightness-110'
                 : 'bg-slate-900/90 border-slate-700 text-slate-400'
             }`}
             title="Çift Tıkla veya Bas: Hızlı Atıl (Boost / Atak)"

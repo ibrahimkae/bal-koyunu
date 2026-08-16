@@ -104,5 +104,19 @@ HUD son üç yenilebilir türü “Menü” satırında gösterir. Yenilebilir b
 - Büyük avcıya arkadan yaklaşmayı ödüllendiren özgün “kuyruk hamlesi”.
 - Etaplar arasında popülasyon değişimini ani silme yerine 1 saniyelik çapraz geçişle yapmak.
 - Canvas şekilleri yerine özgün, animasyonlu sprite atlasları ve boy bazlı LOD.
-- Mobil cihazlarda sabit 60 FPS için nesne havuzu ve uzamsal çarpışma indeksi.
+- Mobil cihazlarda sabit 60 FPS için tam nesne havuzu ve uzamsal çarpışma indeksi.
 - Gerçek oynanış verisiyle av/tehdit oranı, ölüm nedeni ve ortalama koşu süresi dengelemesi.
+
+## Performans ve mekanik dengeleme turu
+
+- Sürü komşu araması tüm balık listesinden okul bazlı gruplara indirildi.
+- NPC ve parçacık bütçeleri viewport ile birlikte adaptif kalite seviyesine bağlandı.
+- Kare hızına bağlı parçacık üretimi kaldırıldı ve mobil GPU için pahalı NPC gradientleri sadeleştirildi.
+- Karanlık bölge maskesinde her kare yeni canvas oluşturma kaldırıldı.
+- Dokunmatik hedefleme pointer capture, parmak ofseti, daha yüksek dönüş ivmesi ve daha yüksek temel hızla yenilendi.
+- Mıknatıs alanı maksimum yüzlerce pikselden kontrollü, boya bağlı yakın çevre alanına indirildi.
+- Besin değeri boy oranının küpüyle hesaplanır; büyüyen oyuncu için çok küçük balıklar büyüme barını yalnız 1-2 XP doldurur.
+- Her boy atlamasında 6-10 saniyelik Denizanası Avı açılır; bu sürede denizanaları yenebilir ve bonus XP verir.
+- Her bölgenin 20. etabında boss bulunur; yalnız arkasındaki parlayan kuyruk ağız menzilindeyken hasar alır.
+- Boss önü dash ile aşılabilir ancak hasar üretmez; kuyruk ısırıkları cooldown ve fiziksel geri bildirim kullanır.
+- Mobil portre, mobil yatay, dokunmatik ofset, dünya sınırı ve boss kuyruk geometrisi otomatik testlerle doğrulanır.

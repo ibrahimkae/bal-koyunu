@@ -15,7 +15,7 @@ export const GAME_CONSTANTS = {
   SAFE_PADDING: 16,
   LERP_FACTOR: 0.12,
   TIER_SCALE_FACTOR: 1.28,
-  BASE_SPEED: 220,
+  BASE_SPEED: 265,
   DASH_SPEED_MULTIPLIER: 3.2,
   DASH_DURATION_SEC: 0.35,
   DASH_FATIGUE_DURATION_SEC: 0.2,
@@ -363,10 +363,10 @@ export const PERMANENT_UPGRADES: PermanentUpgrade[] = [
   {
     id: 'magnet_range',
     name: 'Mıknatıs Menzili',
-    description: 'Manyetik çekim mesafesini ve süresini büyütür.',
+    description: 'Yakındaki yenilebilir avlara uygulanan çekim alanını kontrollü büyütür.',
     currentLevel: 0,
     maxLevel: 5,
-    effectPerLevel: '+0.5 sn etki (Maks +2.5 sn)',
+    effectPerLevel: '+5 px menzil (Maks +25 px)',
     costCurve: [200, 450, 800, 1300, 2000],
   },
   {
@@ -401,7 +401,7 @@ export const CONSUMABLES: ConsumableItem[] = [
   {
     id: 'super_magnet',
     name: 'Süper Mıknatıs',
-    description: 'Bölümün ilk 20 saniyesi boyunca tüm avları kendine çek.',
+    description: 'Koşunun ilk 20 saniyesinde yakındaki yenilebilir avları daha güçlü çeker.',
     price: 200,
     icon: '🧲',
     count: 0,

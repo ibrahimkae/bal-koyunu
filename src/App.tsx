@@ -106,6 +106,7 @@ export default function App() {
     frenzyLevel: 0 | 1 | 2;
     edibleSpecies: string[];
     characterName: string;
+    evolutionFeastTimer: number;
   }>({
     score: 0,
     stageScore: 0,
@@ -130,11 +131,13 @@ export default function App() {
     frenzyLevel: 0,
     edibleSpecies: [],
     characterName: 'Hamsi Hızlı Halil',
+    evolutionFeastTimer: 0,
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const gameEngineRef = useRef<GameEngine | null>(null);
   const lastTapRef = useRef<number>(0);
+  const activePointerRef = useRef<number | null>(null);
 
   // Kayıt senkronizasyonu. Fonksiyonel güncelleme desteği, oyun motorunun
   // oturum başındaki eski state kopyasıyla ödülleri ezmesini engeller.
@@ -262,21 +265,44 @@ export default function App() {
   }, [screen, currentLevelNumber, gameSessionId]);
 
   // Dokunma ve Fare Olayları
-  const handlePointerDown = (e: React.PointerEvent) => {
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (activeModal) return;
+    activePointerRef.current = event.pointerId;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+
     const now = Date.now();
-    if (now - lastTapRef.current < 300) {
-      // Çift dokunma -> Dash
+    if (now - lastTapRef.current < 280) {
       gameEngineRef.current?.triggerDash();
     }
     lastTapRef.current = now;
 
-    gameEngineRef.current?.setTargetPosition(e.clientX, e.clientY);
+    gameEngineRef.current?.setTargetPosition(
+      event.clientX,
+      event.clientY,
+      event.pointerType as 'touch' | 'mouse' | 'pen'
+    );
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     if (activeModal) return;
-    gameEngineRef.current?.setTargetPosition(e.clientX, e.clientY);
+    if (
+      event.pointerType !== 'mouse' &&
+      activePointerRef.current !== event.pointerId
+    ) {
+      return;
+    }
+    gameEngineRef.current?.setTargetPosition(
+      event.clientX,
+      event.clientY,
+      event.pointerType as 'touch' | 'mouse' | 'pen'
+    );
+  };
+
+  const handlePointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerRef.current === event.pointerId) {
+      activePointerRef.current = null;
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    }
   };
 
   // Karakter Seçimi & Kilit Açma
@@ -385,6 +411,8 @@ export default function App() {
           className="relative w-full h-full flex items-center justify-center overflow-hidden touch-none"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
         >
           <canvas
             ref={canvasRef}
@@ -411,6 +439,7 @@ export default function App() {
             respawnTimer={hudData.respawnTimer}
             edibleSpecies={hudData.edibleSpecies}
             characterName={hudData.characterName}
+            evolutionFeastTimer={hudData.evolutionFeastTimer}
             hasShield={hudData.hasShield}
             activeAbilities={hudData.activeAbilities}
             canDash={hudData.canDash}

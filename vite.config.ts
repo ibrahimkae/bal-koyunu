@@ -5,6 +5,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // GitHub Pages proje sitesi /bal-koyunu/ altından servis edilir.
+    base: process.env.GITHUB_ACTIONS === 'true' ? '/bal-koyunu/' : '/',
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

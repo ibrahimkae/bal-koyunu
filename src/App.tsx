@@ -2,8 +2,6 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { MobileFrame } from './components/MobileFrame';
 import { MainMenu } from './components/MainMenu';
 import { GameHUD } from './components/GameHUD';
-import { AbilitySelectorModal } from './components/AbilitySelectorModal';
-import { LevelResultModal } from './components/LevelResultModal';
 import { GarageModal } from './components/GarageModal';
 import { UpgradesModal } from './components/UpgradesModal';
 import { MarketModal } from './components/MarketModal';
@@ -14,12 +12,9 @@ import { GameEngine } from './game/GameEngine';
 import { FishTier, AbilityType, LevelConfig, PlayerStats } from './types/game';
 import { generateLevelConfig } from './utils/constants';
 import {
-  MAX_CAMPAIGN_LEVEL,
   getCompletedLevelCount,
-  getRecommendedLevel,
   getTotalStars,
   getZoneForLevel,
-  isLevelUnlocked,
 } from './utils/progression';
 import { loadPlayerStats, savePlayerStats } from './utils/storage';
 import { soundManager } from './utils/audio';
@@ -33,8 +28,7 @@ type ActiveModal =
   | 'level_select'
   | 'quests'
   | 'settings'
-  | 'tier_up'
-  | 'result'
+  | 'run_over'
   | 'pause';
 
 interface SessionProgress {
@@ -70,27 +64,21 @@ export default function App() {
   const [isDesktopFrame, setIsDesktopFrame] = useState(true);
 
   // Oyun Durumu
-  const [currentLevelNumber, setCurrentLevelNumber] = useState(() =>
-    getRecommendedLevel(stats.levelStars)
-  );
+  const [currentLevelNumber, setCurrentLevelNumber] = useState(1);
   const [gameSessionId, setGameSessionId] = useState(0);
-  const [tierUpChoiceTier, setTierUpChoiceTier] = useState<FishTier>(2);
-  const [levelResult, setLevelResult] = useState<{
-    isVictory: boolean;
+  const [runOver, setRunOver] = useState<{
+    reason: string;
     score: number;
-    stars: number;
-    pulEarned: number;
-    pearlEarned: number;
-    trashCount: number;
+    stageReached: number;
+    maxTierReached: FishTier;
     fishEaten: number;
-    timeRemaining: number;
-    isDamageless: boolean;
-    reason?: string;
+    elapsedTimeSec: number;
   } | null>(null);
 
   // HUD Canlı Verileri
   const [hudData, setHudData] = useState<{
     score: number;
+    stageScore: number;
     targetScore?: number;
     levelNumber?: number;
     tier: FishTier;
@@ -113,8 +101,14 @@ export default function App() {
     bossHP?: number;
     bossMaxHP?: number;
     bossName?: string;
+    livesRemaining: number;
+    respawnTimer: number;
+    frenzyMeter: number;
+    frenzyLevel: 0 | 1 | 2;
+    edibleSpecies: string[];
   }>({
     score: 0,
+    stageScore: 0,
     tier: 1,
     xp: 0,
     targetXP: 100,
@@ -130,6 +124,11 @@ export default function App() {
     canDash: true,
     dashCharges: 1,
     dashMaxCharges: 1,
+    livesRemaining: 3,
+    respawnTimer: 0,
+    frenzyMeter: 0,
+    frenzyLevel: 0,
+    edibleSpecies: [],
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -165,7 +164,7 @@ export default function App() {
   }, [stats.soundEnabled, stats.musicEnabled, stats.soundVolume, stats.musicVolume]);
 
   const totalStars = getTotalStars(stats.levelStars);
-  const recommendedLevel = getRecommendedLevel(stats.levelStars);
+  const recommendedLevel = Math.min(120, Math.max(1, stats.bestStageReached));
   const completedLevelCount = getCompletedLevelCount(stats.levelStars);
   const recommendedZone = getZoneForLevel(recommendedLevel);
   const claimableQuestCount = stats.quests.filter(
@@ -173,16 +172,21 @@ export default function App() {
   ).length;
 
   // Oyunu Başlat
-  const startGame = useCallback(
-    (levelNum: number = currentLevelNumber) => {
-      setCurrentLevelNumber(levelNum);
-      setGameSessionId((prev) => prev + 1);
-      setScreen('playing');
-      setActiveModal(null);
-      setLevelResult(null);
-    },
-    [currentLevelNumber]
-  );
+  const startGame = useCallback((levelNum: number) => {
+    setCurrentLevelNumber(levelNum);
+    setGameSessionId((previous) => previous + 1);
+    setScreen('playing');
+    setActiveModal(null);
+    setRunOver(null);
+  }, []);
+
+  // Üçüncü ölümden sonra kısa bir özet gösterip koşuyu Etap 1'den
+  // otomatik başlatır; kullanıcı ayrıca beklemeden başlayabilir.
+  useEffect(() => {
+    if (activeModal !== 'run_over') return;
+    const restartTimer = window.setTimeout(() => startGame(1), 3500);
+    return () => window.clearTimeout(restartTimer);
+  }, [activeModal, startGame]);
 
   // Canvas Mount & GameEngine Başlatma
   useEffect(() => {
@@ -194,10 +198,6 @@ export default function App() {
       onHUDUpdate: (data) => {
         setHudData(data);
       },
-      onTierUpModal: (tier) => {
-        setTierUpChoiceTier(tier);
-        setActiveModal('tier_up');
-      },
       onConsumableUsed: (consumableId) => {
         updateStats((previous) => ({
           consumables: {
@@ -206,69 +206,48 @@ export default function App() {
           },
         }));
       },
-      onLevelComplete: (result) => {
-        updateStats((previous) => {
-          const previousStars = previous.levelStars[currentLevelNumber] || 0;
-          const previousHighScore = previous.highScores[currentLevelNumber] || 0;
-
-          return {
-            pul: previous.pul + result.pulEarned,
-            pearl: previous.pearl + result.pearlEarned,
-            trashCollectedTotal: previous.trashCollectedTotal + result.trashCount,
-            fishEatenTotal: previous.fishEatenTotal + result.fishEaten,
-            totalTimePlayedSec: previous.totalTimePlayedSec + result.elapsedTimeSec,
-            levelStars: {
-              ...previous.levelStars,
-              [currentLevelNumber]: Math.max(previousStars, result.stars),
-            },
-            highScores: {
-              ...previous.highScores,
-              [currentLevelNumber]: Math.max(previousHighScore, result.score),
-            },
-            quests: progressQuests(previous.quests, result, true),
-          };
-        });
-
-        setLevelResult({ ...result, isVictory: true });
-        setActiveModal('result');
+      onStageAdvance: (result) => {
+        updateStats((previous) => ({
+          pul: previous.pul + result.pulEarned,
+          bestStageReached: Math.max(previous.bestStageReached, result.nextStage === 999 ? 120 : result.nextStage),
+          levelStars: {
+            ...previous.levelStars,
+            [result.completedStage]: 3,
+          },
+          highScores: {
+            ...previous.highScores,
+            [result.completedStage]: Math.max(
+              previous.highScores[result.completedStage] || 0,
+              result.score
+            ),
+          },
+          quests: previous.quests.map((quest) =>
+            quest.type === 'complete_level'
+              ? { ...quest, current: Math.min(quest.target, quest.current + 1) }
+              : quest
+          ),
+        }));
       },
-      onGameOver: (result) => {
-        updateStats((previous) => {
-          const isEndless = currentLevelNumber === 999;
-          const previousHighScore = previous.highScores[currentLevelNumber] || 0;
+      onRunOver: (result) => {
+        updateStats((previous) => ({
+          pul: previous.pul + result.pulEarned,
+          pearl: previous.pearl + result.pearlEarned,
+          bestRunScore: Math.max(previous.bestRunScore, result.score),
+          bestStageReached: Math.max(
+            previous.bestStageReached,
+            result.stageReached === 999 ? 120 : result.stageReached
+          ),
+          bestTierReached: Math.max(previous.bestTierReached, result.maxTierReached) as FishTier,
+          totalRuns: previous.totalRuns + 1,
+          endlessHighScore: Math.max(previous.endlessHighScore, result.score),
+          trashCollectedTotal: previous.trashCollectedTotal + result.trashCount,
+          fishEatenTotal: previous.fishEatenTotal + result.fishEaten,
+          totalTimePlayedSec: previous.totalTimePlayedSec + result.elapsedTimeSec,
+          quests: progressQuests(previous.quests, result, false),
+        }));
 
-          return {
-            pul: previous.pul + result.pulEarned,
-            pearl: previous.pearl + result.pearlEarned,
-            trashCollectedTotal: previous.trashCollectedTotal + result.trashCount,
-            fishEatenTotal: previous.fishEatenTotal + result.fishEaten,
-            totalTimePlayedSec: previous.totalTimePlayedSec + result.elapsedTimeSec,
-            highScores: isEndless
-              ? previous.highScores
-              : {
-                  ...previous.highScores,
-                  [currentLevelNumber]: Math.max(previousHighScore, result.score),
-                },
-            endlessHighScore: isEndless
-              ? Math.max(previous.endlessHighScore, result.score)
-              : previous.endlessHighScore,
-            quests: progressQuests(previous.quests, result, false),
-          };
-        });
-
-        setLevelResult({
-          isVictory: false,
-          score: result.score,
-          stars: 0,
-          pulEarned: result.pulEarned,
-          pearlEarned: result.pearlEarned,
-          trashCount: result.trashCount,
-          fishEaten: result.fishEaten,
-          timeRemaining: 0,
-          isDamageless: false,
-          reason: result.reason,
-        });
-        setActiveModal('result');
+        setRunOver(result);
+        setActiveModal('run_over');
       },
     });
 
@@ -297,12 +276,6 @@ export default function App() {
   const handlePointerMove = (e: React.PointerEvent) => {
     if (activeModal) return;
     gameEngineRef.current?.setTargetPosition(e.clientX, e.clientY);
-  };
-
-  // Roguelite Yetenek Seçimi
-  const handleSelectAbility = (ability: AbilityType) => {
-    setActiveModal(null);
-    gameEngineRef.current?.addAbility(ability);
   };
 
   // Karakter Seçimi & Kilit Açma
@@ -387,17 +360,18 @@ export default function App() {
         <MainMenu
           pul={stats.pul}
           pearl={stats.pearl}
-          totalStars={totalStars}
           completedLevelCount={completedLevelCount}
           recommendedLevel={recommendedLevel}
           recommendedZoneName={recommendedZone.name}
+          bestRunScore={stats.bestRunScore}
+          totalRuns={stats.totalRuns}
           claimableQuestCount={claimableQuestCount}
           selectedCharacterId={stats.selectedCharacterId}
           unlockedCharacters={stats.unlockedCharacters}
           upgrades={stats.upgrades}
           onSelectCharacter={handleSelectCharacter}
           onUnlockCharacter={handleUnlockCharacter}
-          onStartGame={() => startGame(recommendedLevel)}
+          onStartGame={() => startGame(1)}
           onOpenLevelSelect={() => setActiveModal('level_select')}
           onOpenGarage={() => setActiveModal('garage')}
           onOpenUpgrades={() => setActiveModal('upgrades')}
@@ -422,18 +396,22 @@ export default function App() {
           {/* OYUN İÇİ HUD */}
           <GameHUD
             score={hudData.score}
+            stageScore={hudData.stageScore}
             targetScore={hudData.targetScore || currentLevelConfig.targetScore}
             levelNumber={hudData.levelNumber || currentLevelNumber}
-            isEndlessMode={currentLevelConfig.isEndlessMode}
+            isEndlessMode={hudData.levelNumber === 999}
             tier={hudData.tier}
             xp={hudData.xp}
             targetXP={hudData.targetXP}
             combo={hudData.combo}
             multiplier={hudData.multiplier}
             isFrenzy={hudData.isFrenzy}
+            frenzyMeter={hudData.frenzyMeter}
+            frenzyLevel={hudData.frenzyLevel}
             timeLeft={hudData.timeLeft}
-            trashCount={hudData.trashCount}
-            targetTrash={currentLevelConfig.trashCount}
+            livesRemaining={hudData.livesRemaining}
+            respawnTimer={hudData.respawnTimer}
+            edibleSpecies={hudData.edibleSpecies}
             hasShield={hudData.hasShield}
             activeAbilities={hudData.activeAbilities}
             canDash={hudData.canDash}
@@ -455,45 +433,55 @@ export default function App() {
 
       {/* MODALLAR */}
 
-      {/* Roguelite Yetenek Seçim Modalı */}
-      {activeModal === 'tier_up' && (
-        <AbilitySelectorModal
-          tier={tierUpChoiceTier}
-          onSelect={handleSelectAbility}
-        />
-      )}
-
-      {/* Bölüm Sonuç Modalı */}
-      {activeModal === 'result' && levelResult && (
-        <LevelResultModal
-          isVictory={levelResult.isVictory}
-          levelNumber={currentLevelNumber}
-          isEndlessMode={currentLevelNumber === 999}
-          hasNextLevel={
-            currentLevelNumber < MAX_CAMPAIGN_LEVEL &&
-            isLevelUnlocked(currentLevelNumber + 1, stats.levelStars, totalStars)
-          }
-          score={levelResult.score}
-          stars={levelResult.stars}
-          pulEarned={levelResult.pulEarned}
-          pearlEarned={levelResult.pearlEarned}
-          trashCount={levelResult.trashCount}
-          fishEaten={levelResult.fishEaten}
-          timeRemaining={levelResult.timeRemaining}
-          isDamageless={levelResult.isDamageless}
-          reason={levelResult.reason}
-          onNextLevel={() => startGame(currentLevelNumber + 1)}
-          onRetry={() => startGame(currentLevelNumber)}
-          onHome={() => {
-            setActiveModal(null);
-            setScreen('menu');
-          }}
-          onDoubleReward={() => {
-            updateStats((previous) => ({
-              pul: previous.pul + levelResult.pulEarned,
-            }));
-          }}
-        />
+      {/* Üç can tükendiğinde kısa koşu özeti; etap aralarında modal yoktur. */}
+      {activeModal === 'run_over' && runOver && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md">
+          <div className="w-full max-w-xs overflow-hidden rounded-3xl border border-rose-400/30 bg-slate-900 shadow-2xl">
+            <div className="bg-gradient-to-br from-rose-600/25 via-slate-900 to-cyan-900/30 px-5 pb-4 pt-6 text-center">
+              <div className="text-4xl">🌊</div>
+              <h2 className="mt-2 text-2xl font-black text-white">ÜÇ CAN TÜKENDİ</h2>
+              <p className="mt-1 text-xs text-slate-400">Yeni koşu Etap 1'den başlayacak.</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2 px-5 py-4 text-center">
+              <div className="rounded-2xl bg-slate-800/80 p-3">
+                <p className="text-[9px] font-bold uppercase text-slate-500">Skor</p>
+                <p className="text-lg font-black text-cyan-300">{runOver.score.toLocaleString('tr-TR')}</p>
+              </div>
+              <div className="rounded-2xl bg-slate-800/80 p-3">
+                <p className="text-[9px] font-bold uppercase text-slate-500">Ulaşılan Etap</p>
+                <p className="text-lg font-black text-amber-300">{runOver.stageReached === 999 ? 'Apeks' : runOver.stageReached}</p>
+              </div>
+              <div className="rounded-2xl bg-slate-800/80 p-3">
+                <p className="text-[9px] font-bold uppercase text-slate-500">En Büyük Boy</p>
+                <p className="text-lg font-black text-emerald-300">Boy {runOver.maxTierReached}</p>
+              </div>
+              <div className="rounded-2xl bg-slate-800/80 p-3">
+                <p className="text-[9px] font-bold uppercase text-slate-500">Yenen Balık</p>
+                <p className="text-lg font-black text-purple-300">{runOver.fishEaten}</p>
+              </div>
+            </div>
+            <div className="space-y-2 px-5 pb-5">
+              <button
+                onClick={() => startGame(1)}
+                className="w-full rounded-2xl bg-cyan-400 py-3 text-sm font-black text-slate-950 transition active:scale-95"
+              >
+                Hemen Baştan Başla
+              </button>
+              <button
+                onClick={() => {
+                  setActiveModal(null);
+                  setScreen('menu');
+                }}
+                className="w-full rounded-2xl bg-slate-800 py-2.5 text-xs font-bold text-slate-300"
+              >
+                Ana Menü
+              </button>
+              <p className="text-center text-[9px] font-bold uppercase tracking-wider text-slate-600">
+                3 saniye içinde otomatik başlayacak
+              </p>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Duraklatma (Pause) Modalı */}

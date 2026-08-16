@@ -1,5 +1,7 @@
 # Büyük Lokma — Oynanış ve Ürün İyileştirme Planı
 
+> **Tasarım güncellemesi:** Bölüm sonu sonuç ekranı yaklaşımı kaldırıldı. Güncel kesintisiz koşu mimarisi ve araştırma notları için [`KESINTISIZ_KOSU_TASARIMI.md`](./KESINTISIZ_KOSU_TASARIMI.md) belgesine bakın.
+
 ## İnceleme özeti
 
 İlk teknik/ürün incelemesinde aşağıdaki ana sorunlar tespit edildi:

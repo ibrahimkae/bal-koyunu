@@ -58,6 +58,10 @@ export const INITIAL_PLAYER_STATS: PlayerStats = {
   levelStars: {},
   highScores: {},
   endlessHighScore: 0,
+  bestRunScore: 0,
+  bestStageReached: 1,
+  bestTierReached: 1,
+  totalRuns: 0,
   trashCollectedTotal: 0,
   fishEatenTotal: 0,
   totalTimePlayedSec: 0,
@@ -89,6 +93,15 @@ export function loadPlayerStats(): PlayerStats {
       parsed.quests = INITIAL_DAILY_QUESTS.map((q) => ({ ...q, current: 0, isClaimed: false }));
     }
 
+    const completedLevels = Object.entries(parsed.levelStars || {})
+      .filter(([, stars]) => Number(stars) > 0)
+      .map(([level]) => Number(level))
+      .filter((level) => level >= 1 && level <= 120);
+    const migratedBestStage = Math.min(
+      120,
+      Math.max(1, completedLevels.length > 0 ? Math.max(...completedLevels) + 1 : 1)
+    );
+
     return {
       ...INITIAL_PLAYER_STATS,
       ...parsed,
@@ -96,6 +109,7 @@ export function loadPlayerStats(): PlayerStats {
       consumables: { ...INITIAL_PLAYER_STATS.consumables, ...(parsed.consumables || {}) },
       levelStars: parsed.levelStars || {},
       highScores: parsed.highScores || {},
+      bestStageReached: parsed.bestStageReached || migratedBestStage,
       quests: Array.isArray(parsed.quests) ? parsed.quests : INITIAL_DAILY_QUESTS,
     };
   } catch {

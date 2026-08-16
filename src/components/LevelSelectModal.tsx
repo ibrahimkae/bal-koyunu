@@ -32,6 +32,7 @@ export function LevelSelectModal({
   );
   const activeZone = ZONES.find((z) => z.id === selectedZoneId) || ZONES[0];
   const firstLevelInZone = getFirstLevelOfZone(activeZone.id);
+  const isApexUnlocked = (levelStars[120] || 0) > 0;
 
   return (
     <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md z-40 flex flex-col p-4 select-none">
@@ -42,7 +43,7 @@ export function LevelSelectModal({
             <Compass className="w-5 h-5" />
             <span>Deniz Haritası</span>
           </h2>
-          <p className="text-[11px] text-slate-400">6 Bölge • 120 Seviye • Sonsuz Mod</p>
+          <p className="text-[11px] text-slate-400">6 Bölge • 120 Etap • Kesintisiz Apeks</p>
         </div>
 
         <div className="flex items-center gap-3">
@@ -66,20 +67,28 @@ export function LevelSelectModal({
         <button
           id="btn-select-endless-mode"
           onClick={() => {
+            if (!isApexUnlocked) return;
             onSelectEndless();
             soundManager.playTierUp();
           }}
-          className="w-full p-2.5 rounded-2xl bg-gradient-to-r from-purple-900 via-indigo-900 to-blue-900 border border-purple-400/50 flex items-center justify-between hover:brightness-110 active:scale-98 shadow-lg shadow-purple-950/50 transition-all"
+          disabled={!isApexUnlocked}
+          className={`w-full p-2.5 rounded-2xl border flex items-center justify-between active:scale-98 shadow-lg transition-all ${
+            isApexUnlocked
+              ? 'bg-gradient-to-r from-purple-900 via-indigo-900 to-blue-900 border-purple-400/50 hover:brightness-110 shadow-purple-950/50'
+              : 'bg-slate-900 border-slate-700 opacity-60 cursor-not-allowed'
+          }`}
         >
           <div className="flex items-center gap-2 text-left">
             <span className="text-2xl">🌊</span>
             <div>
               <h3 className="text-xs font-black text-white flex items-center gap-1">
-                <span>Sonsuz "Derin Dalış" Modu</span>
-                <span className="text-[9px] bg-purple-500/30 text-purple-200 px-1.5 py-0.2 rounded">Tek Can</span>
+                <span>Apeks Okyanusu</span>
+                <span className="text-[9px] bg-purple-500/30 text-purple-200 px-1.5 py-0.2 rounded">3 Can</span>
               </h3>
               <p className="text-[10px] text-purple-200/80">
-                Süresiz hayatta kal · Rekor {endlessHighScore.toLocaleString('tr-TR')}
+                {isApexUnlocked
+                  ? `Süresiz hayatta kal · Rekor ${endlessHighScore.toLocaleString('tr-TR')}`
+                  : 'Etap 120’ye ulaşınca açılır'}
               </p>
             </div>
           </div>

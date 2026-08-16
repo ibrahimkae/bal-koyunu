@@ -124,6 +124,10 @@ export interface PlayerStats {
   levelStars: Record<number, number>; // levelNumber -> stars (1-3)
   highScores: Record<number, number>;
   endlessHighScore: number;
+  bestRunScore: number;
+  bestStageReached: number;
+  bestTierReached: FishTier;
+  totalRuns: number;
   trashCollectedTotal: number;
   fishEatenTotal: number;
   totalTimePlayedSec: number;

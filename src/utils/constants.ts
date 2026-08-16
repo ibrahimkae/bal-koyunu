@@ -33,7 +33,9 @@ export const GAME_CONSTANTS = {
 
 // GDD Formülleri
 export function getXPForTier(targetTier: number): number {
-  return Math.round(100 * Math.pow(targetTier, 1.35));
+  // Kesintisiz koşuda büyüme birkaç dakikaya yayılır; her yeni boy sınıfı
+  // daha değerli avları güvenle yiyebilecek kadar emek ister.
+  return Math.round(180 * Math.pow(targetTier, 1.45));
 }
 
 export function getComboMultiplier(chain: number): number {
@@ -106,7 +108,7 @@ export const CHARACTERS: CharacterData[] = [
     speed: 2,
     dash: 3,
     combo: 3,
-    perk: '1 Ekstra Can (bölümde 1 kez)',
+    perk: 'Her koşuya Mercan Kalkanı ile başlar',
     price: 4000,
     unlockCondition: 'Bölge 2',
     isUnlocked: false,
@@ -406,10 +408,10 @@ export const CONSUMABLES: ConsumableItem[] = [
   },
   {
     id: 'second_chance',
-    name: '2. Şans Bileti',
-    description: 'Ölünce skorunu kaybetmeden hemen yeniden doğ.',
+    name: 'Frenzy Yemi',
+    description: 'Koşuya Frenzy göstergesini %20 dolu başlat.',
     price: 350,
-    icon: '❤️‍🩹',
+    icon: '🔥',
     count: 0,
   },
 ];

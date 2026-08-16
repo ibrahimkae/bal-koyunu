@@ -11,7 +11,6 @@ import {
   Settings,
   ShoppingBag,
   Sparkles,
-  Star,
   Target,
   Trophy,
   UserRound,
@@ -23,10 +22,11 @@ import { soundManager } from '../utils/audio';
 interface MainMenuProps {
   pul: number;
   pearl: number;
-  totalStars: number;
   completedLevelCount: number;
   recommendedLevel: number;
   recommendedZoneName: string;
+  bestRunScore: number;
+  totalRuns: number;
   claimableQuestCount: number;
   selectedCharacterId: string;
   unlockedCharacters: string[];
@@ -45,10 +45,11 @@ interface MainMenuProps {
 export function MainMenu({
   pul,
   pearl,
-  totalStars,
   completedLevelCount,
   recommendedLevel,
   recommendedZoneName,
+  bestRunScore,
+  totalRuns,
   claimableQuestCount,
   selectedCharacterId,
   unlockedCharacters,
@@ -156,15 +157,15 @@ export function MainMenu({
             <div className="min-w-0">
               <div className="mb-1 flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-cyan-300">
                 <Target className="h-3.5 w-3.5" />
-                Sıradaki dalış
+                Kesintisiz koşu rotası
               </div>
               <p className="truncate text-sm font-extrabold text-white">
-                Bölüm {recommendedLevel} · {recommendedZoneName}
+                En iyi Etap {recommendedLevel} · {recommendedZoneName}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1 rounded-xl border border-amber-400/20 bg-amber-400/10 px-2.5 py-1.5 text-xs font-black text-amber-300">
-              <Star className="h-3.5 w-3.5 fill-current" />
-              {totalStars}
+              <Trophy className="h-3.5 w-3.5" />
+              {bestRunScore.toLocaleString('tr-TR')}
             </div>
           </div>
           <div className="mt-2 flex items-center gap-2">
@@ -266,9 +267,9 @@ export function MainMenu({
               <span className="absolute inset-y-0 -left-16 w-14 skew-x-[-18deg] bg-white/30 transition-all duration-700 group-hover:left-[110%]" />
               <span>
                 <span className="block text-[9px] font-black uppercase tracking-[0.18em] opacity-60">
-                  Maceraya devam et
+                  3 can · kesintisiz büyüme
                 </span>
-                <span className="text-base font-black">Bölüm {recommendedLevel}'e Dalış</span>
+                <span className="text-base font-black">Yeni Koşuya Baştan Başla</span>
               </span>
               <span className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-950 text-white shadow-lg">
                 <Play className="ml-0.5 h-4 w-4 fill-current" />
@@ -297,10 +298,12 @@ export function MainMenu({
 
         <div className="flex items-center justify-center gap-4 pb-0.5 text-[9px] font-bold text-slate-500">
           <span className="flex items-center gap-1">
-            <Trophy className="h-3 w-3" /> {totalStars} yıldız
+            <Trophy className="h-3 w-3" /> En iyi {bestRunScore.toLocaleString('tr-TR')}
           </span>
           <span>•</span>
-          <span>Tek dokunuşla yüz</span>
+          <span>{totalRuns} koşu</span>
+          <span>•</span>
+          <span>Küçüğü ye, büyükten kaç</span>
         </div>
       </div>
     </div>

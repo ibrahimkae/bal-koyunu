@@ -1,10 +1,11 @@
 import React from 'react';
-import { Pause, Zap, Shield, Flame, Trash2, Clock, Sparkles } from 'lucide-react';
+import { Pause, Zap, Shield, Flame, Clock, Heart, FishSymbol } from 'lucide-react';
 import { FishTier, AbilityType } from '../types/game';
 import { ABILITIES } from '../utils/constants';
 
 interface GameHUDProps {
   score: number;
+  stageScore?: number;
   targetScore: number;
   levelNumber?: number;
   isEndlessMode?: boolean;
@@ -14,9 +15,12 @@ interface GameHUDProps {
   combo: number;
   multiplier: number;
   isFrenzy: boolean;
+  frenzyMeter?: number;
+  frenzyLevel?: 0 | 1 | 2;
   timeLeft: number;
-  trashCount: number;
-  targetTrash: number;
+  livesRemaining?: number;
+  respawnTimer?: number;
+  edibleSpecies?: string[];
   hasShield: boolean;
   activeAbilities: AbilityType[];
   canDash: boolean;
@@ -35,6 +39,7 @@ interface GameHUDProps {
 
 export function GameHUD({
   score,
+  stageScore = 0,
   targetScore,
   levelNumber,
   isEndlessMode = false,
@@ -44,9 +49,12 @@ export function GameHUD({
   combo,
   multiplier,
   isFrenzy,
+  frenzyMeter = 0,
+  frenzyLevel = 0,
   timeLeft,
-  trashCount,
-  targetTrash,
+  livesRemaining = 3,
+  respawnTimer = 0,
+  edibleSpecies = [],
   hasShield,
   activeAbilities,
   canDash,
@@ -61,10 +69,22 @@ export function GameHUD({
   onPause,
 }: GameHUDProps) {
   const xpPercent = Math.min(100, Math.round((xp / targetXP) * 100));
-  const scorePercent = Math.min(100, Math.round((score / targetScore) * 100));
+  const scorePercent = Math.min(100, Math.round((stageScore / targetScore) * 100));
 
   return (
     <div className="absolute inset-0 pointer-events-none flex flex-col justify-between p-3.5 z-20">
+      {respawnTimer > 0 && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/35 backdrop-blur-[2px]">
+          <div className="rounded-3xl border border-rose-400/50 bg-slate-950/90 px-7 py-5 text-center shadow-2xl">
+            <div className="text-4xl font-black text-white">{Math.max(1, Math.ceil(respawnTimer))}</div>
+            <p className="mt-1 text-xs font-black uppercase tracking-[0.18em] text-rose-300">
+              Aynı yerden devam
+            </p>
+            <p className="mt-1 text-[10px] text-slate-400">{livesRemaining} can kaldı</p>
+          </div>
+        </div>
+      )}
+
       {/* ÜST BAR (Skor, Süre, Pause, Tier Büyüme Barı) */}
       <div className="flex flex-col gap-2 pointer-events-auto">
         {/* Üst Bilgi Satırı */}
@@ -82,7 +102,7 @@ export function GameHUD({
             </button>
             {levelNumber && (
               <div className="px-2.5 py-1 rounded-xl bg-cyan-950/90 border border-cyan-500/50 text-cyan-300 font-extrabold text-xs shadow-sm">
-                {isEndlessMode ? 'Sonsuz' : `Bölüm ${levelNumber}`}
+                {isEndlessMode ? 'Apeks' : `Etap ${levelNumber}`}
               </div>
             )}
           </div>
@@ -91,9 +111,7 @@ export function GameHUD({
           <div className="flex flex-col items-center">
             <div className="flex items-baseline gap-1">
               <span className="text-lg font-black text-cyan-400 tracking-tight">{score.toLocaleString()}</span>
-              <span className="text-[10px] text-slate-400 font-medium">
-                {isEndlessMode ? 'puan' : `/ ${targetScore.toLocaleString()}`}
-              </span>
+              <span className="text-[10px] text-slate-400 font-medium">puan</span>
             </div>
             {!isEndlessMode && (
               <div className="w-24 h-1 bg-slate-800 rounded-full overflow-hidden">
@@ -105,36 +123,24 @@ export function GameHUD({
             )}
           </div>
 
-          {/* Süre & Çöp Sayaçları */}
-          <div className="flex items-center gap-2 text-xs font-semibold">
-            {/* Çöp Sayacı */}
-            {!isEndlessMode && (
-              <div
-                className={`flex items-center gap-1 px-2 py-1 rounded-xl border ${
-                  trashCount >= targetTrash
-                    ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
-                    : 'bg-slate-800 border-slate-700 text-slate-300'
-                }`}
-                title="Temizlenen Çöp"
-              >
-                <Trash2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span>
-                  {trashCount}/{targetTrash}
-                </span>
-              </div>
-            )}
-
-            {/* Süre */}
-            <div
-              className={`flex items-center gap-1 px-2 py-1 rounded-xl border ${
-                !isEndlessMode && timeLeft <= 15
-                  ? 'bg-rose-950/80 border-rose-500 text-rose-300 animate-pulse'
-                  : 'bg-slate-800 border-slate-700 text-slate-200'
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5 text-amber-400" />
-              <span>{isEndlessMode ? '∞' : `${timeLeft}s`}</span>
+          {/* Üç Can & Hayatta Kalma Süresi */}
+          <div className="flex flex-col items-end gap-1 text-[10px] font-bold">
+            <div className="flex items-center gap-0.5 rounded-lg bg-rose-950/70 px-1.5 py-1 border border-rose-500/30">
+              {[0, 1, 2].map((index) => (
+                <Heart
+                  key={index}
+                  className={`h-3.5 w-3.5 ${
+                    index < livesRemaining
+                      ? 'fill-rose-500 text-rose-400'
+                      : 'fill-slate-800 text-slate-600'
+                  }`}
+                />
+              ))}
             </div>
+            <span className="flex items-center gap-1 text-slate-300">
+              <Clock className="h-3 w-3 text-amber-400" />
+              {Math.floor(timeLeft / 60)}:{String(Math.floor(timeLeft % 60)).padStart(2, '0')}
+            </span>
           </div>
         </div>
 
@@ -162,7 +168,7 @@ export function GameHUD({
         {/* TIER BÜYÜME VE XP ÇUBUĞU */}
         <div className="bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700/60 flex items-center gap-2 shadow">
           <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-950 border border-cyan-500/50 text-cyan-300 text-xs font-bold shrink-0">
-            <span>Tier {tier}</span>
+            <span>Boy {tier}</span>
           </div>
 
           {/* XP Bar */}
@@ -180,26 +186,41 @@ export function GameHUD({
           </span>
         </div>
 
+        {edibleSpecies.length > 0 && (
+          <div className="flex items-center gap-1.5 self-start rounded-full border border-emerald-400/30 bg-emerald-950/75 px-2.5 py-1 text-[9px] font-bold text-emerald-200 shadow-md">
+            <FishSymbol className="h-3 w-3" />
+            <span>Menü: {edibleSpecies.join(' • ')}</span>
+          </div>
+        )}
+
         {levelNumber === 1 && score === 0 && (
           <div className="self-center rounded-full border border-cyan-400/40 bg-slate-950/80 px-3 py-1.5 text-[10px] font-bold text-cyan-100 shadow-lg">
             Sürükle ve yüz • Küçük balıkları ye • Yeşil çöpleri topla
           </div>
         )}
 
-        {/* COMBO & FRENZY GÖSTERGESİ */}
-        {combo > 1 && (
-          <div
-            className={`self-start flex items-center gap-1.5 px-3 py-1 rounded-full border shadow-md transition-all duration-300 ${
-              isFrenzy
-                ? 'bg-gradient-to-r from-amber-600 to-orange-600 border-amber-300 text-white animate-bounce'
-                : 'bg-slate-900/90 border-amber-500/50 text-amber-300'
-            }`}
-          >
-            <Flame className={`w-4 h-4 ${isFrenzy ? 'text-yellow-200 animate-spin' : 'text-amber-400'}`} />
-            <span className="text-xs font-extrabold tracking-wide">
-              {isFrenzy ? '🔥 FRENZY MODU' : `COMBO x${multiplier}`}
-            </span>
-            <span className="text-[10px] opacity-80 font-mono">({combo} Seri)</span>
+        {/* FEEDING FRENZY GÖSTERGESİ */}
+        {(combo > 1 || frenzyMeter > 0) && (
+          <div className={`w-44 rounded-xl border px-2.5 py-1.5 shadow-md ${
+            frenzyLevel === 2
+              ? 'border-orange-300 bg-gradient-to-r from-rose-700/90 to-orange-600/90 text-white'
+              : frenzyLevel === 1
+                ? 'border-amber-400/70 bg-amber-950/85 text-amber-200'
+                : 'border-slate-700 bg-slate-900/85 text-slate-300'
+          }`}>
+            <div className="mb-1 flex items-center justify-between text-[9px] font-black uppercase tracking-wide">
+              <span className="flex items-center gap-1">
+                <Flame className={`h-3 w-3 ${isFrenzy ? 'fill-current' : ''}`} />
+                {frenzyLevel === 2 ? 'Double Frenzy' : frenzyLevel === 1 ? 'Feeding Frenzy' : 'Beslenme Zinciri'}
+              </span>
+              <span>x{multiplier} · {combo}</span>
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-slate-950/70">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-rose-500 transition-all duration-150"
+                style={{ width: `${Math.min(100, (frenzyMeter / 200) * 100)}%` }}
+              />
+            </div>
           </div>
         )}
       </div>

@@ -3,10 +3,11 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
   return {
-    // GitHub Pages proje sitesi /bal-koyunu/ altından servis edilir.
-    base: process.env.GITHUB_ACTIONS === 'true' ? '/bal-koyunu/' : '/',
+    // Production dosyaları göreli yollar kullanır; böylece GitHub Pages ve
+    // commit tabanlı statik önizlemeler aynı build çıktısını çalıştırabilir.
+    base: command === 'build' ? './' : '/',
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

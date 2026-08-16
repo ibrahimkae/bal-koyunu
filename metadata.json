@@ -1,0 +1,6 @@
+{
+  "name": "Büyük Lokma",
+  "description": "Dikey mobil roguelite balık yeme ve büyüme oyunu (Big Bite: Deep Feast)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

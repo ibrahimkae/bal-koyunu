@@ -55,9 +55,7 @@ export const INITIAL_PLAYER_STATS: PlayerStats = {
     super_magnet: 0,
     second_chance: 1,
   },
-  levelStars: {
-    1: 0,
-  },
+  levelStars: {},
   highScores: {},
   endlessHighScore: 0,
   trashCollectedTotal: 0,
@@ -91,7 +89,15 @@ export function loadPlayerStats(): PlayerStats {
       parsed.quests = INITIAL_DAILY_QUESTS.map((q) => ({ ...q, current: 0, isClaimed: false }));
     }
 
-    return { ...INITIAL_PLAYER_STATS, ...parsed };
+    return {
+      ...INITIAL_PLAYER_STATS,
+      ...parsed,
+      upgrades: { ...INITIAL_PLAYER_STATS.upgrades, ...(parsed.upgrades || {}) },
+      consumables: { ...INITIAL_PLAYER_STATS.consumables, ...(parsed.consumables || {}) },
+      levelStars: parsed.levelStars || {},
+      highScores: parsed.highScores || {},
+      quests: Array.isArray(parsed.quests) ? parsed.quests : INITIAL_DAILY_QUESTS,
+    };
   } catch {
     return INITIAL_PLAYER_STATS;
   }

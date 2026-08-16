@@ -10,7 +10,6 @@ import {
   getXPForTier,
   getComboMultiplier,
   getPulReward,
-  generateLevelConfig,
 } from '../utils/constants';
 import { soundManager } from '../utils/audio';
 import { triggerHaptic } from '../utils/storage';
@@ -139,13 +138,7 @@ export interface GameEngineEvents {
     bossName?: string;
   }) => void;
   onTierUpModal: (tier: FishTier) => void;
-  onLevelAdvance?: (info: {
-    levelNumber: number;
-    pulEarned: number;
-    stars: number;
-    trashCount: number;
-    fishEaten: number;
-  }) => void;
+  onConsumableUsed?: (consumableId: string) => void;
   onLevelComplete: (result: {
     score: number;
     stars: number;
@@ -155,14 +148,21 @@ export interface GameEngineEvents {
     fishEaten: number;
     timeRemaining: number;
     isDamageless: boolean;
+    maxCombo: number;
+    maxTierReached: FishTier;
+    elapsedTimeSec: number;
   }) => void;
-  onGameOver: (
-    reason: string,
-    score: number,
-    pulEarned: number,
-    fishEaten: number,
-    trashCount: number
-  ) => void;
+  onGameOver: (result: {
+    reason: string;
+    score: number;
+    pulEarned: number;
+    pearlEarned: number;
+    fishEaten: number;
+    trashCount: number;
+    maxCombo: number;
+    maxTierReached: FishTier;
+    elapsedTimeSec: number;
+  }) => void;
 }
 
 interface ParallaxElement {
@@ -193,6 +193,7 @@ export class GameEngine {
   private animFrameId: number | null = null;
   private lastTime = 0;
   private schoolTimer = 10;
+  private hasFinished = false;
 
   // Oyuncu Durumu
   public player = {
@@ -231,6 +232,10 @@ export class GameEngine {
   private timeLeft = 90;
   private trashCollected = 0;
   private fishEatenCount = 0;
+  private pearlsCollected = 0;
+  private maxComboChain = 0;
+  private maxTierReached: FishTier = 1;
+  private superMagnetTimer = 0;
   private wasDamaged = false;
   private elapsedTime = 0;
   public currentDifficultyFactor = 1.0;
@@ -262,22 +267,49 @@ export class GameEngine {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
     this.levelConfig = levelConfig;
-    this.playerStats = playerStats;
+    // React state'ini motor içinden doğrudan değiştirmemek için oturuma özel kopya.
+    this.playerStats = {
+      ...playerStats,
+      upgrades: { ...playerStats.upgrades },
+      consumables: { ...playerStats.consumables },
+    };
     this.events = events;
 
     this.initGame();
+  }
+
+  private consumeConsumable(id: string): boolean {
+    const count = this.playerStats.consumables[id] || 0;
+    if (count <= 0) return false;
+
+    this.playerStats.consumables[id] = count - 1;
+    this.events.onConsumableUsed?.(id);
+    return true;
   }
 
   private initGame() {
     this.canvas.width = GAME_CONSTANTS.CANVAS_WIDTH;
     this.canvas.height = GAME_CONSTANTS.CANVAS_HEIGHT;
 
-    // Karakter ve Bölüm başlangıç özellikleri
+    // Karakter ve bölüm başlangıç özellikleri. Eski formül her iki bölümde
+    // bir Tier vererek 15. bölümde maksimum boya ulaştırıyordu; artık büyüme
+    // döngüsü her dalışta oynanabilir kalıyor.
     const char = this.playerStats.selectedCharacterId;
-    const levelBaseTier = Math.max(1, Math.min(GAME_CONSTANTS.MAX_TIER, Math.floor((this.levelConfig.levelNumber - 1) / 2) + 1)) as FishTier;
-    let startTier: FishTier = levelBaseTier;
-    if (char === 'orhan' || this.playerStats.consumables['start_boost'] > 0) {
+    const levelBaseTier = this.levelConfig.isEndlessMode
+      ? 1
+      : Math.min(3, 1 + Math.floor((this.levelConfig.zoneId - 1) / 2));
+    let startTier = levelBaseTier as FishTier;
+
+    if (char === 'orhan') {
       startTier = Math.min(GAME_CONSTANTS.MAX_TIER, startTier + 1) as FishTier;
+    }
+    if (this.consumeConsumable('start_boost')) {
+      startTier = Math.min(GAME_CONSTANTS.MAX_TIER, startTier + 1) as FishTier;
+    }
+
+    const startsWithShield = this.consumeConsumable('extra_shield');
+    if (this.consumeConsumable('super_magnet')) {
+      this.superMagnetTimer = 20;
     }
 
     // Dünyanın ortasında başlat
@@ -292,11 +324,15 @@ export class GameEngine {
     this.player.xp = 0;
     this.player.targetXP = getXPForTier(startTier);
     this.player.size = 22 * Math.pow(GAME_CONSTANTS.TIER_SCALE_FACTOR, startTier - 1);
-    this.player.hasShield = this.playerStats.consumables['extra_shield'] > 0;
+    this.player.hasShield = startsWithShield;
     this.timeLeft = this.levelConfig.timeLimitSec;
     this.trashCollected = 0;
     this.fishEatenCount = 0;
+    this.pearlsCollected = 0;
+    this.maxComboChain = 0;
+    this.maxTierReached = startTier;
     this.wasDamaged = false;
+    this.hasFinished = false;
     this.score = 0;
     this.currentTargetScore = this.levelConfig.targetScore;
     this.comboChain = 0;
@@ -496,7 +532,8 @@ export class GameEngine {
     } else {
       // Oyuncu kademesi yükseldikçe deniz oyuncunun boyutuna uygun büyük avlar ve daha üst yırtıcılarla dolar!
       const minPreyTier = Math.max(1, this.player.tier - 2) as FishTier;
-      const spawnPrey = Math.random() < 0.78; // %78 Yenilebilir Av, %22 Büyük Yırtıcı
+      const preyChance = Math.max(0.72, 0.9 - (this.levelConfig.zoneId - 1) * 0.03);
+      const spawnPrey = Math.random() < preyChance;
       let candidates: typeof SPECIES_LIST = [];
 
       if (spawnPrey) {
@@ -601,20 +638,27 @@ export class GameEngine {
     this.player.targetY = targetWorldY;
   }
 
+  private getDashCooldown(): number {
+    const upgradeLevel = this.playerStats.upgrades['dash_cooldown'] || 0;
+    let cooldown = 2.2 - upgradeLevel * 0.2;
+    if (this.playerStats.selectedCharacterId === 'levo') cooldown *= 0.75;
+    return Math.max(1, cooldown);
+  }
+
   public triggerDash() {
     if (this.player.stunTimer > 0) return;
-    if (this.player.isDashing || this.player.dashCooldownTimer > 0) return;
+    if (this.player.isDashing || this.player.dashCharges <= 0) return;
 
     this.player.isDashing = true;
     this.player.dashTimer = GAME_CONSTANTS.DASH_DURATION_SEC;
     this.player.dashFatigueTimer = 0;
+    this.player.dashCharges -= 1;
 
-    // Dash / Boost soğuma süresi (Hızlı dolan boost mekaniği)
-    const upgradeLevel = this.playerStats.upgrades['dash_cooldown'] || 0;
-    const char = this.playerStats.selectedCharacterId;
-    let cd = 2.2 - upgradeLevel * 0.2;
-    if (char === 'levo') cd *= 0.75;
-    this.player.dashCooldownTimer = Math.max(1.0, cd);
+    // Her dolum bir dash hakkını geri getirir. Çift Dash yeteneği artık
+    // gerçekten iki hamlenin arka arkaya kullanılmasına izin verir.
+    if (this.player.dashCooldownTimer <= 0) {
+      this.player.dashCooldownTimer = this.getDashCooldown();
+    }
 
     soundManager.playDash();
     triggerHaptic('medium', this.playerStats.hapticsEnabled);
@@ -728,12 +772,18 @@ export class GameEngine {
       this.spawnSchoolOfFish();
     }
 
-    // Süre Sayacı
-    this.timeLeft -= dt;
-    if (this.timeLeft <= 0) {
-      this.timeLeft = 0;
-      this.handleTimeOut();
-      return;
+    // Süre Sayacı (Sonsuz Dalış tek can ve süresizdir)
+    if (!this.levelConfig.isEndlessMode) {
+      this.timeLeft -= dt;
+      if (this.timeLeft <= 0) {
+        this.timeLeft = 0;
+        this.handleTimeOut();
+        return;
+      }
+    }
+
+    if (this.superMagnetTimer > 0) {
+      this.superMagnetTimer = Math.max(0, this.superMagnetTimer - dt);
     }
 
     // Combo & Frenzy Sayacı
@@ -789,11 +839,11 @@ export class GameEngine {
       targetTrash: this.levelConfig.trashCount,
       hasShield: this.player.hasShield,
       activeAbilities: Array.from(this.activeAbilities),
-      canDash: this.player.dashCooldownTimer <= 0 && !this.player.isDashing,
+      canDash: this.player.dashCharges > 0 && !this.player.isDashing,
       dashCharges: this.player.dashCharges,
       dashMaxCharges: this.player.dashMaxCharges,
       dashCooldownTimer: Math.max(0, this.player.dashCooldownTimer),
-      dashCooldownMax: Math.max(1, 2.2 - (this.playerStats.upgrades['dash_cooldown'] || 0) * 0.2),
+      dashCooldownMax: this.getDashCooldown(),
       bossHP: this.boss?.hp,
       bossMaxHP: this.boss?.maxHp,
       bossName: this.boss?.name,
@@ -829,6 +879,14 @@ export class GameEngine {
 
     if (this.player.dashCooldownTimer > 0) {
       this.player.dashCooldownTimer -= dt;
+      if (this.player.dashCooldownTimer <= 0) {
+        this.player.dashCharges = Math.min(
+          this.player.dashMaxCharges,
+          this.player.dashCharges + 1
+        );
+        this.player.dashCooldownTimer =
+          this.player.dashCharges < this.player.dashMaxCharges ? this.getDashCooldown() : 0;
+      }
     }
 
     // Hız hesaplama (İlk levellerde ve Tier 1-2'de yormayan yumuşak sürüş)
@@ -888,7 +946,7 @@ export class GameEngine {
     this.player.swimPhase += dt * (this.player.isDashing ? 24 : 12);
 
     // Otomatik Büyüme Mıknatısı (Büyüdükçe çevre etki alanı ve emiş gücü genişler!)
-    const isMagnetActive = this.activeAbilities.has('magnet') || this.playerStats.consumables['super_magnet'] > 0 || this.isFrenzy;
+    const isMagnetActive = this.activeAbilities.has('magnet') || this.superMagnetTimer > 0 || this.isFrenzy;
     const baseMagnetRange = (50 + this.player.tier * 25) + (isMagnetActive ? 90 : 0) + (this.playerStats.upgrades['magnet_range'] || 0) * 20;
 
     this.npcs.forEach((npc) => {
@@ -1072,7 +1130,7 @@ export class GameEngine {
     if (npc.isPearl) {
       this.npcs.splice(index, 1);
       this.score += 200;
-      this.playerStats.pearl += 1;
+      this.pearlsCollected += 1;
       soundManager.playPearlCollect();
       triggerHaptic('medium', this.playerStats.hapticsEnabled);
       this.spawnFloatingText(npc.x, npc.y, '+1 İnci! ✨', '#c084fc');
@@ -1099,6 +1157,7 @@ export class GameEngine {
 
       // Combo & 10 Saniyelik Süper Avcılık
       this.comboChain++;
+      this.maxComboChain = Math.max(this.maxComboChain, this.comboChain);
       const comboBonusWindow = (this.playerStats.upgrades['combo_window'] || 0) * 0.2;
       this.comboTimer = GAME_CONSTANTS.COMBO_WINDOW_DEFAULT_SEC + comboBonusWindow;
 
@@ -1200,6 +1259,7 @@ export class GameEngine {
 
   private handleTierUp() {
     this.player.tier = Math.min(GAME_CONSTANTS.MAX_TIER, (this.player.tier + 1) as FishTier) as FishTier;
+    this.maxTierReached = Math.max(this.maxTierReached, this.player.tier) as FishTier;
     this.player.xp = 0;
     this.player.targetXP = getXPForTier(this.player.tier);
     this.player.size = 22 * Math.pow(GAME_CONSTANTS.TIER_SCALE_FACTOR, this.player.tier - 1);
@@ -1226,8 +1286,8 @@ export class GameEngine {
       h.x += h.vx * 60 * dt;
       h.y += h.vy * 60 * dt;
 
-      if (h.x < 10 || h.x > this.canvas.width - 10) h.vx *= -1;
-      if (h.y < 40 || h.y > this.canvas.height - 40) h.vy *= -1;
+      if (h.x < 30 || h.x > this.WORLD_WIDTH - 30) h.vx *= -1;
+      if (h.y < 50 || h.y > this.WORLD_HEIGHT - 50) h.vy *= -1;
 
       // Çarpışma
       const dist = Math.hypot(this.player.x - h.x, this.player.y - h.y);
@@ -1426,8 +1486,6 @@ export class GameEngine {
     // Boss Ölüm Kontrolü
     if (b.hp <= 0) {
       this.score += 2500;
-      this.playerStats.pul += 500;
-      this.playerStats.pearl += 3;
       soundManager.playVictory();
       triggerHaptic('heavy', this.playerStats.hapticsEnabled);
       this.spawnFloatingText(this.player.x, this.player.y - 60, '👑 BOSS YENİLDİ! (+500 Pul, +3 İnci)', '#f59e0b');
@@ -1438,68 +1496,31 @@ export class GameEngine {
   }
 
   private checkLevelObjective() {
+    if (this.levelConfig.isEndlessMode || this.levelConfig.isBossLevel || this.hasFinished) return;
+
     if (this.score >= this.currentTargetScore && this.trashCollected >= this.levelConfig.trashCount) {
-      this.advanceToNextLevel();
+      this.handleVictory();
     }
   }
 
-  private advanceToNextLevel() {
-    const completedLevel = this.levelConfig.levelNumber;
-    const nextLevelNum = completedLevel + 1;
-    const nextConfig = generateLevelConfig(nextLevelNum);
-
-    // Yıldız ve Pul Ödülü Hesabı
+  private calculateStars(): number {
     let stars = 1;
-    if (this.score >= this.currentTargetScore * 1.5) stars = 3;
-    else if (this.score >= this.currentTargetScore * 1.2) stars = 2;
-
-    let pulReward = getPulReward(this.score, stars);
-    if (this.activeAbilities.has('lucky_scale')) pulReward = Math.round(pulReward * 1.25);
-    const pulUpgrade = this.playerStats.upgrades['pul_gain'] || 0;
-    pulReward = Math.round(pulReward * (1 + pulUpgrade * 0.05));
-    if (this.playerStats.selectedCharacterId === 'iso') {
-      pulReward = Math.round(pulReward * 1.1);
-    }
-
-    soundManager.playVictory();
-    triggerHaptic('heavy', this.playerStats.hapticsEnabled);
-
-    // Ekran ortasında büyük kutlama yazıları
-    this.spawnFloatingText(this.player.x, this.player.y - 75, `🎉 BÖLÜM ${completedLevel} TAMAMLANDI!`, '#f59e0b');
-    this.spawnFloatingText(this.player.x, this.player.y - 45, `+${pulReward} Pul Ödülü! 🌟`, '#38bdf8');
-    this.spawnFloatingText(this.player.x, this.player.y - 15, `🌊 BÖLÜM ${nextLevelNum} BAŞLADI!`, '#22c55e');
-
-    // Kesintisiz sonraki bölüme geçiş: Skor, Tier, Can ve Yetenekler Korunur!
-    this.levelConfig = nextConfig;
-    this.currentTargetScore = this.score + nextConfig.targetScore;
-    this.trashCollected = 0;
-    this.timeLeft = Math.max(75, this.timeLeft + 60);
-
-    // Yeni seviyeye uygun avlar ve tehlikeler doğur
-    this.populateInitialNPCs();
-
-    // Arka planda kazanılan ödülleri ve görev kayıtlarını güncelle
-    if (this.events.onLevelAdvance) {
-      this.events.onLevelAdvance({
-        levelNumber: completedLevel,
-        pulEarned: pulReward,
-        stars,
-        trashCount: this.trashCollected,
-        fishEaten: this.fishEatenCount,
-      });
-    }
+    const timeRatio = this.timeLeft / Math.max(1, this.levelConfig.timeLimitSec);
+    if (timeRatio >= 0.25) stars += 1;
+    if (!this.wasDamaged) stars += 1;
+    return Math.min(3, stars);
   }
 
   private handleVictory() {
+    if (this.hasFinished) return;
+    this.hasFinished = true;
     this.stop();
     soundManager.playVictory();
 
-    // Yıldız hesabı (GDD Bölüm 8)
-    let stars = 1;
-    if (this.score >= this.levelConfig.targetScore * 1.6) stars = 3;
-    else if (this.score >= this.levelConfig.targetScore * 1.3) stars = 2;
+    const stars = this.calculateStars();
 
     let pulReward = getPulReward(this.score, stars);
+    if (this.levelConfig.isBossLevel) pulReward += 500;
     if (this.activeAbilities.has('lucky_scale')) pulReward = Math.round(pulReward * 1.25);
     const pulUpgrade = this.playerStats.upgrades['pul_gain'] || 0;
     pulReward = Math.round(pulReward * (1 + pulUpgrade * 0.05));
@@ -1511,11 +1532,14 @@ export class GameEngine {
       score: this.score,
       stars,
       pulEarned: pulReward,
-      pearlEarned: this.levelConfig.isBossLevel ? 3 : 0,
+      pearlEarned: this.pearlsCollected + (this.levelConfig.isBossLevel ? 3 : 0),
       trashCount: this.trashCollected,
       fishEaten: this.fishEatenCount,
       timeRemaining: Math.ceil(this.timeLeft),
       isDamageless: !this.wasDamaged,
+      maxCombo: this.maxComboChain,
+      maxTierReached: this.maxTierReached,
+      elapsedTimeSec: Math.round(this.elapsedTime),
     });
   }
 
@@ -1532,36 +1556,35 @@ export class GameEngine {
   }
 
   private handlePlayerDeath(reason: string) {
-    if (this.playerStats.consumables['second_chance'] > 0) {
-      this.playerStats.consumables['second_chance']--;
+    if (!this.levelConfig.isEndlessMode && this.consumeConsumable('second_chance')) {
       this.player.invincibleTimer = 3.0;
       this.spawnFloatingText(this.player.x, this.player.y, '2. Şans Kullanıldı! ❤️', '#ef4444');
       return;
     }
 
+    this.finishWithGameOver(reason);
+  }
+
+  private finishWithGameOver(reason: string) {
+    if (this.hasFinished) return;
+    this.hasFinished = true;
     this.stop();
     soundManager.playHurt();
-    const pulEarned = this.calculateDeathPulReward();
-    this.events.onGameOver(
+    this.events.onGameOver({
       reason,
-      this.score,
-      pulEarned,
-      this.fishEatenCount,
-      this.trashCollected
-    );
+      score: this.score,
+      pulEarned: this.calculateDeathPulReward(),
+      pearlEarned: this.pearlsCollected,
+      fishEaten: this.fishEatenCount,
+      trashCount: this.trashCollected,
+      maxCombo: this.maxComboChain,
+      maxTierReached: this.maxTierReached,
+      elapsedTimeSec: Math.round(this.elapsedTime),
+    });
   }
 
   private handleTimeOut() {
-    this.stop();
-    soundManager.playHurt();
-    const pulEarned = this.calculateDeathPulReward();
-    this.events.onGameOver(
-      'Süre Doldu! Hedefe zamanında ulaşamadın.',
-      this.score,
-      pulEarned,
-      this.fishEatenCount,
-      this.trashCollected
-    );
+    this.finishWithGameOver('Süre Doldu! Hedefe zamanında ulaşamadın.');
   }
 
   // Parçacıklar ve Efektler

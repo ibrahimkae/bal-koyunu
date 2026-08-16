@@ -7,6 +7,7 @@ interface GameHUDProps {
   score: number;
   targetScore: number;
   levelNumber?: number;
+  isEndlessMode?: boolean;
   tier: FishTier;
   xp: number;
   targetXP: number;
@@ -19,6 +20,8 @@ interface GameHUDProps {
   hasShield: boolean;
   activeAbilities: AbilityType[];
   canDash: boolean;
+  dashCharges?: number;
+  dashMaxCharges?: number;
   dashCooldownTimer?: number;
   dashCooldownMax?: number;
   bossHP?: number;
@@ -34,6 +37,7 @@ export function GameHUD({
   score,
   targetScore,
   levelNumber,
+  isEndlessMode = false,
   tier,
   xp,
   targetXP,
@@ -46,6 +50,8 @@ export function GameHUD({
   hasShield,
   activeAbilities,
   canDash,
+  dashCharges = 1,
+  dashMaxCharges = 1,
   dashCooldownTimer = 0,
   dashCooldownMax = 2.2,
   bossHP,
@@ -67,6 +73,7 @@ export function GameHUD({
           <div className="flex items-center gap-2">
             <button
               id="btn-pause-game"
+              onPointerDown={(event) => event.stopPropagation()}
               onClick={onPause}
               className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 flex items-center justify-center text-slate-200 transition-all border border-slate-600/50"
               title="Duraklat"
@@ -75,7 +82,7 @@ export function GameHUD({
             </button>
             {levelNumber && (
               <div className="px-2.5 py-1 rounded-xl bg-cyan-950/90 border border-cyan-500/50 text-cyan-300 font-extrabold text-xs shadow-sm">
-                Bölüm {levelNumber}
+                {isEndlessMode ? 'Sonsuz' : `Bölüm ${levelNumber}`}
               </div>
             )}
           </div>
@@ -84,44 +91,49 @@ export function GameHUD({
           <div className="flex flex-col items-center">
             <div className="flex items-baseline gap-1">
               <span className="text-lg font-black text-cyan-400 tracking-tight">{score.toLocaleString()}</span>
-              <span className="text-[10px] text-slate-400 font-medium">/ {targetScore.toLocaleString()}</span>
+              <span className="text-[10px] text-slate-400 font-medium">
+                {isEndlessMode ? 'puan' : `/ ${targetScore.toLocaleString()}`}
+              </span>
             </div>
-            {/* Hedef Skor İlerleme Minibar */}
-            <div className="w-24 h-1 bg-slate-800 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-300"
-                style={{ width: `${scorePercent}%` }}
-              />
-            </div>
+            {!isEndlessMode && (
+              <div className="w-24 h-1 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-300"
+                  style={{ width: `${scorePercent}%` }}
+                />
+              </div>
+            )}
           </div>
 
           {/* Süre & Çöp Sayaçları */}
           <div className="flex items-center gap-2 text-xs font-semibold">
             {/* Çöp Sayacı */}
-            <div
-              className={`flex items-center gap-1 px-2 py-1 rounded-xl border ${
-                trashCount >= targetTrash
-                  ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
-                  : 'bg-slate-800 border-slate-700 text-slate-300'
-              }`}
-              title="Temizlenen Çöp"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span>
-                {trashCount}/{targetTrash}
-              </span>
-            </div>
+            {!isEndlessMode && (
+              <div
+                className={`flex items-center gap-1 px-2 py-1 rounded-xl border ${
+                  trashCount >= targetTrash
+                    ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+                title="Temizlenen Çöp"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>
+                  {trashCount}/{targetTrash}
+                </span>
+              </div>
+            )}
 
             {/* Süre */}
             <div
               className={`flex items-center gap-1 px-2 py-1 rounded-xl border ${
-                timeLeft <= 15
+                !isEndlessMode && timeLeft <= 15
                   ? 'bg-rose-950/80 border-rose-500 text-rose-300 animate-pulse'
                   : 'bg-slate-800 border-slate-700 text-slate-200'
               }`}
             >
               <Clock className="w-3.5 h-3.5 text-amber-400" />
-              <span>{timeLeft}s</span>
+              <span>{isEndlessMode ? '∞' : `${timeLeft}s`}</span>
             </div>
           </div>
         </div>
@@ -167,6 +179,12 @@ export function GameHUD({
             {xpPercent}%
           </span>
         </div>
+
+        {levelNumber === 1 && score === 0 && (
+          <div className="self-center rounded-full border border-cyan-400/40 bg-slate-950/80 px-3 py-1.5 text-[10px] font-bold text-cyan-100 shadow-lg">
+            Sürükle ve yüz • Küçük balıkları ye • Yeşil çöpleri topla
+          </div>
+        )}
 
         {/* COMBO & FRENZY GÖSTERGESİ */}
         {combo > 1 && (
@@ -220,6 +238,7 @@ export function GameHUD({
         <div className="relative flex flex-col items-center">
           <button
             id="btn-game-dash"
+            onPointerDown={(event) => event.stopPropagation()}
             onClick={onDash}
             disabled={!canDash}
             className={`relative w-18 h-18 rounded-full flex flex-col items-center justify-center border-2 transition-all active:scale-90 shadow-2xl overflow-hidden ${
@@ -243,7 +262,7 @@ export function GameHUD({
 
             <Zap className={`w-7 h-7 fill-current ${canDash ? 'text-yellow-200' : 'text-slate-500'}`} />
             <span className="text-[10px] font-black tracking-wider uppercase">
-              {canDash ? 'ATAK ⚡' : 'DOLUYOR'}
+              {canDash ? `ATAK ${dashCharges}/${dashMaxCharges}` : 'DOLUYOR'}
             </span>
           </button>
           <span className="text-[9px] text-cyan-200/90 font-medium mt-1 bg-slate-900/80 px-2 py-0.5 rounded-full border border-slate-700/50 shadow">

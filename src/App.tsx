@@ -10,11 +10,17 @@ import { MarketModal } from './components/MarketModal';
 import { LevelSelectModal } from './components/LevelSelectModal';
 import { DailyQuestsModal } from './components/DailyQuestsModal';
 import { SettingsModal } from './components/SettingsModal';
-import { GDDProgressTracker } from './components/GDDProgressTracker';
-
 import { GameEngine } from './game/GameEngine';
 import { FishTier, AbilityType, LevelConfig, PlayerStats } from './types/game';
 import { generateLevelConfig } from './utils/constants';
+import {
+  MAX_CAMPAIGN_LEVEL,
+  getCompletedLevelCount,
+  getRecommendedLevel,
+  getTotalStars,
+  getZoneForLevel,
+  isLevelUnlocked,
+} from './utils/progression';
 import { loadPlayerStats, savePlayerStats } from './utils/storage';
 import { soundManager } from './utils/audio';
 
@@ -27,10 +33,35 @@ type ActiveModal =
   | 'level_select'
   | 'quests'
   | 'settings'
-  | 'gdd_tracker'
   | 'tier_up'
   | 'result'
   | 'pause';
+
+interface SessionProgress {
+  trashCount: number;
+  fishEaten: number;
+  maxCombo: number;
+  maxTierReached: FishTier;
+}
+
+function progressQuests(
+  quests: PlayerStats['quests'],
+  progress: SessionProgress,
+  completedLevel: boolean
+): PlayerStats['quests'] {
+  return quests.map((quest) => {
+    let gain = 0;
+    if (quest.type === 'collect_trash') gain = progress.trashCount;
+    if (quest.type === 'eat_fish') gain = progress.fishEaten;
+    if (quest.type === 'complete_level' && completedLevel) gain = 1;
+    if (quest.type === 'reach_combo' && progress.maxCombo >= 4) gain = 1;
+    if (quest.type === 'reach_tier' && progress.maxTierReached >= quest.target) gain = 1;
+
+    return gain > 0
+      ? { ...quest, current: Math.min(quest.target, quest.current + gain) }
+      : quest;
+  });
+}
 
 export default function App() {
   const [stats, setStats] = useState<PlayerStats>(loadPlayerStats);
@@ -39,7 +70,9 @@ export default function App() {
   const [isDesktopFrame, setIsDesktopFrame] = useState(true);
 
   // Oyun Durumu
-  const [currentLevelNumber, setCurrentLevelNumber] = useState(1);
+  const [currentLevelNumber, setCurrentLevelNumber] = useState(() =>
+    getRecommendedLevel(stats.levelStars)
+  );
   const [gameSessionId, setGameSessionId] = useState(0);
   const [tierUpChoiceTier, setTierUpChoiceTier] = useState<FishTier>(2);
   const [levelResult, setLevelResult] = useState<{
@@ -103,14 +136,23 @@ export default function App() {
   const gameEngineRef = useRef<GameEngine | null>(null);
   const lastTapRef = useRef<number>(0);
 
-  // Kayıt senkronizasyonu
-  const updateStats = useCallback((partial: Partial<PlayerStats>) => {
-    setStats((prev) => {
-      const next = { ...prev, ...partial };
-      savePlayerStats(next);
-      return next;
-    });
-  }, []);
+  // Kayıt senkronizasyonu. Fonksiyonel güncelleme desteği, oyun motorunun
+  // oturum başındaki eski state kopyasıyla ödülleri ezmesini engeller.
+  const updateStats = useCallback(
+    (
+      update:
+        | Partial<PlayerStats>
+        | ((previous: PlayerStats) => Partial<PlayerStats>)
+    ) => {
+      setStats((previous) => {
+        const partial = typeof update === 'function' ? update(previous) : update;
+        const next = { ...previous, ...partial };
+        savePlayerStats(next);
+        return next;
+      });
+    },
+    []
+  );
 
   // Ses ayarlarını SoundManager ile senkronize et
   useEffect(() => {
@@ -122,11 +164,13 @@ export default function App() {
     );
   }, [stats.soundEnabled, stats.musicEnabled, stats.soundVolume, stats.musicVolume]);
 
-  // Toplam Yıldız Sayısı
-  const totalStars = (Object.values(stats.levelStars) as number[]).reduce(
-    (acc, s) => acc + s,
-    0
-  );
+  const totalStars = getTotalStars(stats.levelStars);
+  const recommendedLevel = getRecommendedLevel(stats.levelStars);
+  const completedLevelCount = getCompletedLevelCount(stats.levelStars);
+  const recommendedZone = getZoneForLevel(recommendedLevel);
+  const claimableQuestCount = stats.quests.filter(
+    (quest) => quest.current >= quest.target && !quest.isClaimed
+  ).length;
 
   // Oyunu Başlat
   const startGame = useCallback(
@@ -154,94 +198,75 @@ export default function App() {
         setTierUpChoiceTier(tier);
         setActiveModal('tier_up');
       },
-      onLevelAdvance: (info) => {
-        const prevStars = stats.levelStars[info.levelNumber] || 0;
-        const newStars = Math.max(prevStars, info.stars);
-
-        const updatedQuests = stats.quests.map((q) => {
-          if (q.type === 'collect_trash') {
-            return { ...q, current: Math.min(q.target, q.current + info.trashCount) };
-          }
-          if (q.type === 'eat_fish') {
-            return { ...q, current: Math.min(q.target, q.current + info.fishEaten) };
-          }
-          if (q.type === 'complete_level') {
-            return { ...q, current: Math.min(q.target, q.current + 1) };
-          }
-          return q;
-        });
-
-        updateStats({
-          pul: stats.pul + info.pulEarned,
-          trashCollectedTotal: stats.trashCollectedTotal + info.trashCount,
-          fishEatenTotal: stats.fishEatenTotal + info.fishEaten,
-          levelStars: { ...stats.levelStars, [info.levelNumber]: newStars },
-          quests: updatedQuests,
-        });
-
-        setCurrentLevelNumber(info.levelNumber + 1);
+      onConsumableUsed: (consumableId) => {
+        updateStats((previous) => ({
+          consumables: {
+            ...previous.consumables,
+            [consumableId]: Math.max(0, (previous.consumables[consumableId] || 0) - 1),
+          },
+        }));
       },
       onLevelComplete: (result) => {
-        // İstatistikleri ve kayıtları güncelle
-        const prevStars = stats.levelStars[currentLevelNumber] || 0;
-        const newStars = Math.max(prevStars, result.stars);
+        updateStats((previous) => {
+          const previousStars = previous.levelStars[currentLevelNumber] || 0;
+          const previousHighScore = previous.highScores[currentLevelNumber] || 0;
 
-        // Günlük Görevler ilerlemesi
-        const updatedQuests = stats.quests.map((q) => {
-          if (q.type === 'collect_trash') {
-            return { ...q, current: Math.min(q.target, q.current + result.trashCount) };
-          }
-          if (q.type === 'eat_fish') {
-            return { ...q, current: Math.min(q.target, q.current + result.fishEaten) };
-          }
-          if (q.type === 'complete_level') {
-            return { ...q, current: Math.min(q.target, q.current + 1) };
-          }
-          return q;
-        });
-
-        updateStats({
-          pul: stats.pul + result.pulEarned,
-          pearl: stats.pearl + result.pearlEarned,
-          trashCollectedTotal: stats.trashCollectedTotal + result.trashCount,
-          fishEatenTotal: stats.fishEatenTotal + result.fishEaten,
-          levelStars: { ...stats.levelStars, [currentLevelNumber]: newStars },
-          quests: updatedQuests,
+          return {
+            pul: previous.pul + result.pulEarned,
+            pearl: previous.pearl + result.pearlEarned,
+            trashCollectedTotal: previous.trashCollectedTotal + result.trashCount,
+            fishEatenTotal: previous.fishEatenTotal + result.fishEaten,
+            totalTimePlayedSec: previous.totalTimePlayedSec + result.elapsedTimeSec,
+            levelStars: {
+              ...previous.levelStars,
+              [currentLevelNumber]: Math.max(previousStars, result.stars),
+            },
+            highScores: {
+              ...previous.highScores,
+              [currentLevelNumber]: Math.max(previousHighScore, result.score),
+            },
+            quests: progressQuests(previous.quests, result, true),
+          };
         });
 
         setLevelResult({ ...result, isVictory: true });
         setActiveModal('result');
       },
-      onGameOver: (reason, score, pulEarned, fishEaten, trashCount) => {
-        // Ölünce de yediklerimiz kadar pul ve görev ilerlemesi kazanırız
-        const updatedQuests = stats.quests.map((q) => {
-          if (q.type === 'collect_trash') {
-            return { ...q, current: Math.min(q.target, q.current + trashCount) };
-          }
-          if (q.type === 'eat_fish') {
-            return { ...q, current: Math.min(q.target, q.current + fishEaten) };
-          }
-          return q;
-        });
+      onGameOver: (result) => {
+        updateStats((previous) => {
+          const isEndless = currentLevelNumber === 999;
+          const previousHighScore = previous.highScores[currentLevelNumber] || 0;
 
-        updateStats({
-          pul: stats.pul + pulEarned,
-          trashCollectedTotal: stats.trashCollectedTotal + trashCount,
-          fishEatenTotal: stats.fishEatenTotal + fishEaten,
-          quests: updatedQuests,
+          return {
+            pul: previous.pul + result.pulEarned,
+            pearl: previous.pearl + result.pearlEarned,
+            trashCollectedTotal: previous.trashCollectedTotal + result.trashCount,
+            fishEatenTotal: previous.fishEatenTotal + result.fishEaten,
+            totalTimePlayedSec: previous.totalTimePlayedSec + result.elapsedTimeSec,
+            highScores: isEndless
+              ? previous.highScores
+              : {
+                  ...previous.highScores,
+                  [currentLevelNumber]: Math.max(previousHighScore, result.score),
+                },
+            endlessHighScore: isEndless
+              ? Math.max(previous.endlessHighScore, result.score)
+              : previous.endlessHighScore,
+            quests: progressQuests(previous.quests, result, false),
+          };
         });
 
         setLevelResult({
           isVictory: false,
-          score,
+          score: result.score,
           stars: 0,
-          pulEarned,
-          pearlEarned: 0,
-          trashCount,
-          fishEaten,
+          pulEarned: result.pulEarned,
+          pearlEarned: result.pearlEarned,
+          trashCount: result.trashCount,
+          fishEaten: result.fishEaten,
           timeRemaining: 0,
           isDamageless: false,
-          reason,
+          reason: result.reason,
         });
         setActiveModal('result');
       },
@@ -286,56 +311,67 @@ export default function App() {
   };
 
   const handleUnlockCharacter = (id: string, price: number) => {
-    if (stats.pul >= price) {
-      updateStats({
-        pul: stats.pul - price,
-        unlockedCharacters: [...stats.unlockedCharacters, id],
+    updateStats((previous) => {
+      if (previous.pul < price || previous.unlockedCharacters.includes(id)) return {};
+      return {
+        pul: previous.pul - price,
+        unlockedCharacters: [...previous.unlockedCharacters, id],
         selectedCharacterId: id,
-      });
-    }
+      };
+    });
   };
 
   // Kalıcı Yükseltme
   const handleUpgrade = (upgradeId: string, cost: number) => {
-    if (stats.pul >= cost) {
-      const curLvl = stats.upgrades[upgradeId] || 0;
-      updateStats({
-        pul: stats.pul - cost,
-        upgrades: { ...stats.upgrades, [upgradeId]: curLvl + 1 },
-      });
-    }
+    updateStats((previous) => {
+      if (previous.pul < cost) return {};
+      const currentLevel = previous.upgrades[upgradeId] || 0;
+      return {
+        pul: previous.pul - cost,
+        upgrades: { ...previous.upgrades, [upgradeId]: currentLevel + 1 },
+      };
+    });
   };
 
   // Tüketilebilir Satın Alma
   const handleBuyConsumable = (id: string, price: number) => {
-    if (stats.pul >= price) {
-      const cur = stats.consumables[id] || 0;
-      updateStats({
-        pul: stats.pul - price,
-        consumables: { ...stats.consumables, [id]: cur + 1 },
-      });
-    }
+    updateStats((previous) => {
+      if (previous.pul < price) return {};
+      return {
+        pul: previous.pul - price,
+        consumables: {
+          ...previous.consumables,
+          [id]: (previous.consumables[id] || 0) + 1,
+        },
+      };
+    });
   };
 
   // İnci Satın Alma (Pul ile)
   const handleBuyPearlWithPul = (pulCost: number, pearlAmount: number) => {
-    if (stats.pul >= pulCost) {
-      updateStats({
-        pul: stats.pul - pulCost,
-        pearl: stats.pearl + pearlAmount,
-      });
-    }
+    updateStats((previous) =>
+      previous.pul < pulCost
+        ? {}
+        : {
+            pul: previous.pul - pulCost,
+            pearl: previous.pearl + pearlAmount,
+          }
+    );
   };
 
   // Günlük Görev Ödülü Talep Etme
   const handleClaimQuest = (questId: string, rewardPul: number, rewardPearl?: number) => {
-    const updatedQuests = stats.quests.map((q) =>
-      q.id === questId ? { ...q, isClaimed: true } : q
-    );
-    updateStats({
-      pul: stats.pul + rewardPul,
-      pearl: stats.pearl + (rewardPearl || 0),
-      quests: updatedQuests,
+    updateStats((previous) => {
+      const quest = previous.quests.find((item) => item.id === questId);
+      if (!quest || quest.isClaimed || quest.current < quest.target) return {};
+
+      return {
+        pul: previous.pul + rewardPul,
+        pearl: previous.pearl + (rewardPearl || 0),
+        quests: previous.quests.map((item) =>
+          item.id === questId ? { ...item, isClaimed: true } : item
+        ),
+      };
     });
   };
 
@@ -352,19 +388,22 @@ export default function App() {
           pul={stats.pul}
           pearl={stats.pearl}
           totalStars={totalStars}
+          completedLevelCount={completedLevelCount}
+          recommendedLevel={recommendedLevel}
+          recommendedZoneName={recommendedZone.name}
+          claimableQuestCount={claimableQuestCount}
           selectedCharacterId={stats.selectedCharacterId}
           unlockedCharacters={stats.unlockedCharacters}
           upgrades={stats.upgrades}
           onSelectCharacter={handleSelectCharacter}
           onUnlockCharacter={handleUnlockCharacter}
-          onStartGame={() => startGame(1)}
+          onStartGame={() => startGame(recommendedLevel)}
           onOpenLevelSelect={() => setActiveModal('level_select')}
           onOpenGarage={() => setActiveModal('garage')}
           onOpenUpgrades={() => setActiveModal('upgrades')}
           onOpenMarket={() => setActiveModal('market')}
           onOpenQuests={() => setActiveModal('quests')}
           onOpenSettings={() => setActiveModal('settings')}
-          onOpenGDDTracker={() => setActiveModal('gdd_tracker')}
         />
       )}
 
@@ -385,6 +424,7 @@ export default function App() {
             score={hudData.score}
             targetScore={hudData.targetScore || currentLevelConfig.targetScore}
             levelNumber={hudData.levelNumber || currentLevelNumber}
+            isEndlessMode={currentLevelConfig.isEndlessMode}
             tier={hudData.tier}
             xp={hudData.xp}
             targetXP={hudData.targetXP}
@@ -397,6 +437,8 @@ export default function App() {
             hasShield={hudData.hasShield}
             activeAbilities={hudData.activeAbilities}
             canDash={hudData.canDash}
+            dashCharges={hudData.dashCharges}
+            dashMaxCharges={hudData.dashMaxCharges}
             dashCooldownTimer={hudData.dashCooldownTimer}
             dashCooldownMax={hudData.dashCooldownMax}
             bossHP={hudData.bossHP}
@@ -425,6 +467,12 @@ export default function App() {
       {activeModal === 'result' && levelResult && (
         <LevelResultModal
           isVictory={levelResult.isVictory}
+          levelNumber={currentLevelNumber}
+          isEndlessMode={currentLevelNumber === 999}
+          hasNextLevel={
+            currentLevelNumber < MAX_CAMPAIGN_LEVEL &&
+            isLevelUnlocked(currentLevelNumber + 1, stats.levelStars, totalStars)
+          }
           score={levelResult.score}
           stars={levelResult.stars}
           pulEarned={levelResult.pulEarned}
@@ -441,7 +489,9 @@ export default function App() {
             setScreen('menu');
           }}
           onDoubleReward={() => {
-            updateStats({ pul: stats.pul + levelResult.pulEarned });
+            updateStats((previous) => ({
+              pul: previous.pul + levelResult.pulEarned,
+            }));
           }}
         />
       )}
@@ -513,6 +563,8 @@ export default function App() {
         <LevelSelectModal
           totalStars={totalStars}
           levelStars={stats.levelStars}
+          recommendedLevel={recommendedLevel}
+          endlessHighScore={stats.endlessHighScore}
           onSelectLevel={(num) => startGame(num)}
           onSelectEndless={() => startGame(999)}
           onClose={() => setActiveModal(null)}
@@ -535,11 +587,6 @@ export default function App() {
           onUpdateStats={updateStats}
           onClose={() => setActiveModal(null)}
         />
-      )}
-
-      {/* GDD v2.0 ve Sprint İlerleme Paneli */}
-      {activeModal === 'gdd_tracker' && (
-        <GDDProgressTracker onClose={() => setActiveModal(null)} />
       )}
     </MobileFrame>
   );

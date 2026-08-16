@@ -100,6 +100,7 @@ export interface ZoneData {
 export interface LevelConfig {
   levelNumber: number;
   zoneId: number;
+  isEndlessMode?: boolean;
   targetScore: number;
   timeLimitSec: number;
   targetTier: FishTier;

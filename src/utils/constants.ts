@@ -42,7 +42,9 @@ export function getComboMultiplier(chain: number): number {
 
 export function getPulReward(score: number, stars: number): number {
   const starMultiplier = stars === 3 ? 1.5 : stars === 2 ? 1.25 : 1.0;
-  return Math.round(Math.floor(score / 100) * starMultiplier);
+  // İlk yükseltmenin birkaç başarılı dalışta alınabildiği, fakat ileri
+  // yükseltmelerin hâlâ anlamlı olduğu daha okunaklı bir ekonomi eğrisi.
+  return Math.round((35 + score / 18) * starMultiplier);
 }
 
 export function getPredatorCount(levelNumber: number): number {
@@ -656,17 +658,42 @@ export const SPECIES_LIST: FishSpecies[] = [
   },
 ];
 
-// Bölüm Seviyeleri Üretici (120 Bölüm)
+// Bölüm Seviyeleri Üretici (120 Bölüm + ayrı Sonsuz Dalış modu)
 export function generateLevelConfig(levelNumber: number): LevelConfig {
-  const zoneId = Math.min(6, Math.max(1, Math.floor((levelNumber - 1) / 20) + 1));
-  const levelInZone = ((levelNumber - 1) % 20) + 1;
+  if (levelNumber === 999) {
+    return {
+      levelNumber,
+      zoneId: 6,
+      isEndlessMode: true,
+      targetScore: 1000,
+      timeLimitSec: 0,
+      targetTier: 8,
+      trashCount: 0,
+      predatorCount: 8,
+      hazards: ['jellyfish', 'puffer', 'stingray', 'eel', 'hook', 'ghost_net', 'pollution', 'anglerfish'],
+      hasCurrent: true,
+      currentVector: { x: 22, y: 0 },
+      isDarkZone: true,
+      isBossLevel: false,
+    };
+  }
+
+  const safeLevel = Math.min(120, Math.max(1, levelNumber));
+  const zoneId = Math.min(6, Math.floor((safeLevel - 1) / 20) + 1);
+  const levelInZone = ((safeLevel - 1) % 20) + 1;
+  const zoneIndex = zoneId - 1;
   const isBossLevel = levelInZone === 20;
 
-  const targetTier = (Math.min(8, Math.max(2, Math.floor(levelNumber / 15) + 2))) as FishTier;
-  const baseTargetScore = 500 + levelNumber * 220;
-  const timeLimitSec = Math.max(75, 120 - Math.floor(levelNumber / 15) * 5);
-  const trashCount = Math.min(12, 3 + Math.floor(levelNumber / 10));
-  const predatorCount = getPredatorCount(levelNumber);
+  // Her yeni bölgede zorluk artar; bölge başlangıçları bir önceki boss'tan
+  // daha kolay nefes alma bölümü olarak tasarlanır.
+  const targetTier = Math.min(
+    8,
+    2 + zoneIndex + Math.floor((levelInZone - 1) / 7)
+  ) as FishTier;
+  const baseTargetScore = 550 + zoneIndex * 900 + levelInZone * 125;
+  const timeLimitSec = Math.max(90, 112 - zoneIndex * 4);
+  const trashCount = Math.min(7, 2 + Math.floor((levelInZone - 1) / 7) + Math.floor(zoneIndex / 2));
+  const predatorCount = 2 + zoneIndex + Math.floor(levelInZone / 5);
 
   const hazards: LevelConfig['hazards'] = ['jellyfish'];
   if (zoneId >= 2) hazards.push('puffer', 'eel');
@@ -676,7 +703,7 @@ export function generateLevelConfig(levelNumber: number): LevelConfig {
   if (zoneId >= 6) hazards.push('anglerfish');
 
   return {
-    levelNumber,
+    levelNumber: safeLevel,
     zoneId,
     targetScore: baseTargetScore,
     timeLimitSec,
@@ -685,7 +712,7 @@ export function generateLevelConfig(levelNumber: number): LevelConfig {
     predatorCount,
     hazards,
     hasCurrent: zoneId >= 3,
-    currentVector: zoneId >= 3 ? { x: Math.sin(levelNumber) * 35, y: 0 } : undefined,
+    currentVector: zoneId >= 3 ? { x: Math.sin(safeLevel) * (18 + zoneIndex * 4), y: 0 } : undefined,
     isDarkZone: zoneId >= 5,
     isBossLevel,
     bossType: isBossLevel

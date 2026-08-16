@@ -2,10 +2,17 @@ import React, { useState } from 'react';
 import { X, Star, Lock, Play, Compass, Flame } from 'lucide-react';
 import { ZONES } from '../utils/constants';
 import { soundManager } from '../utils/audio';
+import {
+  getFirstLevelOfZone,
+  getZoneForLevel,
+  isLevelUnlocked,
+} from '../utils/progression';
 
 interface LevelSelectModalProps {
   totalStars: number;
   levelStars: Record<number, number>;
+  recommendedLevel: number;
+  endlessHighScore: number;
   onSelectLevel: (levelNumber: number) => void;
   onSelectEndless: () => void;
   onClose: () => void;
@@ -14,12 +21,17 @@ interface LevelSelectModalProps {
 export function LevelSelectModal({
   totalStars,
   levelStars,
+  recommendedLevel,
+  endlessHighScore,
   onSelectLevel,
   onSelectEndless,
   onClose,
 }: LevelSelectModalProps) {
-  const [selectedZoneId, setSelectedZoneId] = useState(1);
+  const [selectedZoneId, setSelectedZoneId] = useState(
+    () => getZoneForLevel(recommendedLevel).id
+  );
   const activeZone = ZONES.find((z) => z.id === selectedZoneId) || ZONES[0];
+  const firstLevelInZone = getFirstLevelOfZone(activeZone.id);
 
   return (
     <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md z-40 flex flex-col p-4 select-none">
@@ -66,7 +78,9 @@ export function LevelSelectModal({
                 <span>Sonsuz "Derin Dalış" Modu</span>
                 <span className="text-[9px] bg-purple-500/30 text-purple-200 px-1.5 py-0.2 rounded">Tek Can</span>
               </h3>
-              <p className="text-[10px] text-purple-200/80">Süresiz hayatta kal, en yüksek skoru yap!</p>
+              <p className="text-[10px] text-purple-200/80">
+                Süresiz hayatta kal · Rekor {endlessHighScore.toLocaleString('tr-TR')}
+              </p>
             </div>
           </div>
           <Play className="w-4 h-4 fill-white text-white" />
@@ -118,14 +132,12 @@ export function LevelSelectModal({
       {/* Bölge İçi 20 Bölüm Izgarası (Grid) */}
       <div className="flex-1 overflow-y-auto pr-1">
         <div className="grid grid-cols-4 gap-2.5 pb-2">
-          {Array.from({ length: 20 }, (_, i) => {
-            const levelNum = (activeZone.id - 1) * 20 + i + 1;
+          {Array.from({ length: activeZone.levelsCount }, (_, i) => {
+            const levelNum = firstLevelInZone + i;
             const stars = levelStars[levelNum] || 0;
-            const isUnlocked =
-              levelNum === 1 ||
-              (levelNum % 20 === 1 && totalStars >= activeZone.requiredStars) ||
-              levelStars[levelNum - 1] !== undefined;
-            const isBoss = (i + 1) === 20;
+            const isUnlocked = isLevelUnlocked(levelNum, levelStars, totalStars);
+            const isRecommended = levelNum === recommendedLevel;
+            const isBoss = i + 1 === activeZone.levelsCount;
 
             return (
               <button
@@ -139,6 +151,8 @@ export function LevelSelectModal({
                 }}
                 disabled={!isUnlocked}
                 className={`h-16 rounded-2xl border flex flex-col items-center justify-center relative transition-all active:scale-95 shadow-sm ${
+                  isRecommended ? 'ring-2 ring-cyan-400 ring-offset-2 ring-offset-slate-950 ' : ''
+                }${
                   isBoss
                     ? 'border-amber-500/80 bg-gradient-to-b from-amber-950/80 to-slate-900 text-amber-300'
                     : isUnlocked

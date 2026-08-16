@@ -35,7 +35,8 @@ export function LevelSelectModal({
   const isApexUnlocked = (levelStars[120] || 0) > 0;
 
   return (
-    <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md z-40 flex flex-col p-4 select-none">
+    <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md z-40 p-4 select-none">
+      <div className="mx-auto flex h-full w-full max-w-3xl flex-col">
       {/* Üst Başlık */}
       <div className="flex items-center justify-between pb-3 border-b border-slate-800">
         <div>
@@ -199,6 +200,7 @@ export function LevelSelectModal({
             );
           })}
         </div>
+      </div>
       </div>
     </div>
   );

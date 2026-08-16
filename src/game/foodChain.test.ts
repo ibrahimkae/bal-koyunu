@@ -4,6 +4,7 @@ import {
   getFoodRelationship,
   getFrenzyLevel,
   getFrenzyMultiplier,
+  preserveLargestSize,
 } from './foodChain';
 
 test('görsel boy oranı av, nötr ve yırtıcı bandını belirler', () => {
@@ -21,4 +22,9 @@ test('Frenzy eşikleri x1, x2 ve x3 skor üretir', () => {
   assert.equal(getFrenzyMultiplier(getFrenzyLevel(0)), 1);
   assert.equal(getFrenzyMultiplier(getFrenzyLevel(80)), 2);
   assert.equal(getFrenzyMultiplier(getFrenzyLevel(160)), 3);
+});
+
+test('etap geçişi daha küçük bir boy adayını hiçbir zaman uygulamaz', () => {
+  assert.equal(preserveLargestSize(72, 48), 72);
+  assert.equal(preserveLargestSize(72, 84), 84);
 });

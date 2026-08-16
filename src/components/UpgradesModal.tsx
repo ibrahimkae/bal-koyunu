@@ -12,7 +12,7 @@ interface UpgradesModalProps {
 
 export function UpgradesModal({ pul, upgrades, onUpgrade, onClose }: UpgradesModalProps) {
   return (
-    <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md z-40 flex flex-col p-4 select-none">
+    <div className="panel-modal absolute inset-0 bg-slate-950/90 backdrop-blur-md z-40 flex flex-col p-4 select-none">
       {/* Üst Başlık */}
       <div className="flex items-center justify-between pb-3 border-b border-slate-800">
         <div>

@@ -21,6 +21,7 @@ interface GameHUDProps {
   livesRemaining?: number;
   respawnTimer?: number;
   edibleSpecies?: string[];
+  characterName?: string;
   hasShield: boolean;
   activeAbilities: AbilityType[];
   canDash: boolean;
@@ -55,6 +56,7 @@ export function GameHUD({
   livesRemaining = 3,
   respawnTimer = 0,
   edibleSpecies = [],
+  characterName = 'Oyuncu Balığı',
   hasShield,
   activeAbilities,
   canDash,
@@ -72,7 +74,7 @@ export function GameHUD({
   const scorePercent = Math.min(100, Math.round((stageScore / targetScore) * 100));
 
   return (
-    <div className="absolute inset-0 pointer-events-none flex flex-col justify-between p-3.5 z-20">
+    <div className="absolute inset-0 z-20 flex flex-col justify-between px-[max(.75rem,env(safe-area-inset-left))] pb-[max(.75rem,env(safe-area-inset-bottom))] pt-[max(.75rem,env(safe-area-inset-top))] pointer-events-none">
       {respawnTimer > 0 && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/35 backdrop-blur-[2px]">
           <div className="rounded-3xl border border-rose-400/50 bg-slate-950/90 px-7 py-5 text-center shadow-2xl">
@@ -167,8 +169,11 @@ export function GameHUD({
 
         {/* TIER BÜYÜME VE XP ÇUBUĞU */}
         <div className="bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700/60 flex items-center gap-2 shadow">
-          <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-950 border border-cyan-500/50 text-cyan-300 text-xs font-bold shrink-0">
-            <span>Boy {tier}</span>
+          <div className="max-w-28 shrink-0 rounded-lg border border-cyan-500/50 bg-cyan-950 px-2 py-1 leading-none text-cyan-300">
+            <span className="block truncate text-[8px] font-black uppercase tracking-wide text-cyan-200/70">
+              {characterName}
+            </span>
+            <span className="mt-0.5 block text-[11px] font-black">Boy {tier}</span>
           </div>
 
           {/* XP Bar */}
@@ -187,14 +192,14 @@ export function GameHUD({
         </div>
 
         {edibleSpecies.length > 0 && (
-          <div className="flex items-center gap-1.5 self-start rounded-full border border-emerald-400/30 bg-emerald-950/75 px-2.5 py-1 text-[9px] font-bold text-emerald-200 shadow-md">
+          <div className="hud-menu flex items-center gap-1.5 self-start rounded-full border border-emerald-400/30 bg-emerald-950/75 px-2.5 py-1 text-[9px] font-bold text-emerald-200 shadow-md">
             <FishSymbol className="h-3 w-3" />
             <span>Menü: {edibleSpecies.join(' • ')}</span>
           </div>
         )}
 
         {levelNumber === 1 && score === 0 && (
-          <div className="self-center rounded-full border border-cyan-400/40 bg-slate-950/80 px-3 py-1.5 text-[10px] font-bold text-cyan-100 shadow-lg">
+          <div className="hud-onboarding self-center rounded-full border border-cyan-400/40 bg-slate-950/80 px-3 py-1.5 text-[10px] font-bold text-cyan-100 shadow-lg">
             Sürükle ve yüz • Küçük balıkları ye • Yeşil çöpleri topla
           </div>
         )}

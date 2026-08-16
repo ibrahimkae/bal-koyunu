@@ -85,9 +85,21 @@ HUD son üç yenilebilir türü “Menü” satırında gösterir. Yenilebilir b
 - Uzun, yassı, yuvarlak ve avcı gövdeleri farklı siluetlerle çizilir.
 - Altı bölgenin kendi renk gradyanı kesintisiz geçişte kullanılır.
 
+## Görsel ve responsive profesyonelleştirme
+
+- Telefon maketi, çerçeve, notch ve home bar tamamen kaldırıldı.
+- Canvas artık ResizeObserver ile gerçek viewport ölçüsünde yeniden boyutlanır.
+- Dünya ve balık popülasyonu ekran alanına göre ölçeklenir; masaüstü boş, mobil sıkışık görünmez.
+- Her oynanabilir karakter farklı gövde oranı, yüzgeç, kuyruk ve desenle çizilir.
+- HUD seçili karakterin adını gösterir.
+- Yeme çarpışması gövde yerine ağız merkezinde gerçekleşir; çene açılma/kapanma, diş, ileri hamle, parçacık ve mikro kamera sarsıntısı üretir.
+- Etap geçişinde en büyük boy kaydı monoton korunur ve geri küçülme otomatik testle engellenir.
+- Sürü balıkları separation/alignment/cohesion kuvvetleriyle birlikte yüzer ve oyuncu yaklaşınca dağılır.
+- Su kırınımı, derinlik sisi, vignette, katmanlı gövde gradyanı, solungaç ve yan çizgi detayları eklendi.
+
 ## Sonraki profesyonelleştirme fazı
 
-- Balık sürülerine separation/alignment/cohesion tabanlı gerçek schooling davranışı.
+- Sürü davranışını uzamsal indeks ile daha yüksek balık sayılarında optimize etmek.
 - Deniz mayını, zehirli balık, açılıp kapanan istiridye ve ekran bombası güçlendirmeleri.
 - Büyük avcıya arkadan yaklaşmayı ödüllendiren özgün “kuyruk hamlesi”.
 - Etaplar arasında popülasyon değişimini ani silme yerine 1 saniyelik çapraz geçişle yapmak.

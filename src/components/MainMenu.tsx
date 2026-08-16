@@ -119,7 +119,7 @@ export function MainMenu({
         <span className="bubble bubble-three" />
       </div>
 
-      <div className="relative z-10 flex min-h-full flex-col gap-3 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(1.75rem,env(safe-area-inset-top))]">
+      <div className="relative z-10 mx-auto flex min-h-full w-full max-w-2xl flex-col gap-3 px-[clamp(1rem,3vw,2rem)] pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))] sm:justify-center">
         <header className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-cyan-300/20 bg-cyan-400/10 shadow-lg shadow-cyan-950">

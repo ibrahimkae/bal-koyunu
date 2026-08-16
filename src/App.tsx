@@ -61,7 +61,6 @@ export default function App() {
   const [stats, setStats] = useState<PlayerStats>(loadPlayerStats);
   const [screen, setScreen] = useState<ScreenState>('menu');
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
-  const [isDesktopFrame, setIsDesktopFrame] = useState(true);
 
   // Oyun Durumu
   const [currentLevelNumber, setCurrentLevelNumber] = useState(1);
@@ -106,6 +105,7 @@ export default function App() {
     frenzyMeter: number;
     frenzyLevel: 0 | 1 | 2;
     edibleSpecies: string[];
+    characterName: string;
   }>({
     score: 0,
     stageScore: 0,
@@ -129,6 +129,7 @@ export default function App() {
     frenzyMeter: 0,
     frenzyLevel: 0,
     edibleSpecies: [],
+    characterName: 'Hamsi Hızlı Halil',
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -351,10 +352,7 @@ export default function App() {
   const currentLevelConfig = generateLevelConfig(currentLevelNumber);
 
   return (
-    <MobileFrame
-      isDesktopFrame={isDesktopFrame}
-      onToggleFrame={() => setIsDesktopFrame(!isDesktopFrame)}
-    >
+    <MobileFrame>
       {/* 1. ANA MENÜ EKRANI */}
       {screen === 'menu' && (
         <MainMenu
@@ -390,7 +388,7 @@ export default function App() {
         >
           <canvas
             ref={canvasRef}
-            className="w-full h-full object-cover select-none cursor-crosshair"
+            className="block h-full w-full select-none cursor-crosshair"
           />
 
           {/* OYUN İÇİ HUD */}
@@ -412,6 +410,7 @@ export default function App() {
             livesRemaining={hudData.livesRemaining}
             respawnTimer={hudData.respawnTimer}
             edibleSpecies={hudData.edibleSpecies}
+            characterName={hudData.characterName}
             hasShield={hudData.hasShield}
             activeAbilities={hudData.activeAbilities}
             canDash={hudData.canDash}

@@ -24,3 +24,10 @@ export function getFrenzyLevel(meter: number): FrenzyLevel {
 export function getFrenzyMultiplier(level: FrenzyLevel): number {
   return level + 1;
 }
+
+export function preserveLargestSize(
+  largestRecordedSize: number,
+  candidateSize: number
+): number {
+  return Math.max(largestRecordedSize, candidateSize);
+}

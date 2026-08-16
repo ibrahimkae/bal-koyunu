@@ -1,10 +1,8 @@
-import {StrictMode} from 'react';
-import {createRoot} from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+// GameEngine imperative bir requestAnimationFrame döngüsü kullandığı için
+// StrictMode'un geliştirmede effect'i iki kez başlatması çift ses/tüketim
+// üretiyordu. Tek ve deterministik oyun oturumu başlatıyoruz.
+createRoot(document.getElementById('root')!).render(<App />);

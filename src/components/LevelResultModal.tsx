@@ -5,6 +5,9 @@ import { soundManager } from '../utils/audio';
 
 interface LevelResultModalProps {
   isVictory: boolean;
+  levelNumber: number;
+  isEndlessMode?: boolean;
+  hasNextLevel?: boolean;
   score: number;
   stars: number;
   pulEarned: number;
@@ -22,6 +25,9 @@ interface LevelResultModalProps {
 
 export function LevelResultModal({
   isVictory,
+  levelNumber,
+  isEndlessMode = false,
+  hasNextLevel = true,
   score,
   stars,
   pulEarned,
@@ -68,7 +74,7 @@ export function LevelResultModal({
             <>
               <span className="text-3xl">🎉</span>
               <h2 className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-400 via-orange-400 to-yellow-300">
-                BÖLÜM TAMAMLANDI!
+                BÖLÜM {levelNumber} TAMAMLANDI!
               </h2>
               {/* 3 Yıldız */}
               <div className="flex items-center gap-2 my-1">
@@ -87,7 +93,9 @@ export function LevelResultModal({
           ) : (
             <>
               <span className="text-3xl">💀</span>
-              <h2 className="text-2xl font-black text-rose-500">DALIŞ BAŞARISIZ</h2>
+              <h2 className="text-2xl font-black text-rose-500">
+                {isEndlessMode ? 'DERİN DALIŞ SONA ERDİ' : 'DALIŞ BAŞARISIZ'}
+              </h2>
               <p className="text-xs text-rose-300 bg-rose-950/50 px-3 py-1 rounded-xl border border-rose-800/50 mt-1">
                 {reason || 'Avcı balıklara yem oldun!'}
               </p>
@@ -106,6 +114,13 @@ export function LevelResultModal({
             <span className="text-slate-400">Yenen Balık:</span>
             <span className="text-slate-200 font-bold">{fishEaten} adet</span>
           </div>
+
+          {isVictory && (
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Kalan Süre:</span>
+              <span className="font-bold text-amber-300">{timeRemaining} saniye</span>
+            </div>
+          )}
 
           <div className="flex items-center justify-between">
             <span className="text-slate-400">Temizlenen Çöp:</span>
@@ -154,7 +169,7 @@ export function LevelResultModal({
         )}
 
         {/* Aksiyon Butonları */}
-        <div className="grid grid-cols-3 gap-2 mt-1">
+        <div className={`grid gap-2 mt-1 ${isVictory && hasNextLevel ? 'grid-cols-3' : 'grid-cols-2'}`}>
           <button
             id="btn-result-home"
             onClick={onHome}
@@ -173,7 +188,7 @@ export function LevelResultModal({
             <span>Tekrar</span>
           </button>
 
-          {isVictory && (
+          {isVictory && hasNextLevel && (
             <button
               id="btn-result-next"
               onClick={onNextLevel}

@@ -8,12 +8,27 @@ import {
   GAME_CONSTANTS,
   SPECIES_LIST,
   getXPForTier,
-  getComboMultiplier,
   getPulReward,
   generateLevelConfig,
+  CHARACTERS,
+  ZONES,
 } from '../utils/constants';
 import { soundManager } from '../utils/audio';
 import { triggerHaptic } from '../utils/storage';
+import { getBossTailBite } from './bossMechanics';
+import {
+  getResponsiveCanvasSize,
+  mapPointerToWorld,
+  PointerInputType,
+} from './controls';
+import {
+  DANGEROUS_SIZE_RATIO,
+  EDIBLE_SIZE_RATIO,
+  getFoodRelationship,
+  getFrenzyLevel,
+  getFrenzyMultiplier,
+  preserveLargestSize,
+} from './foodChain';
 
 export interface Particle {
   x: number;
@@ -53,6 +68,7 @@ export interface NPCFish {
   targetY?: number;
   speed: number;
   size: number;
+  points: number;
   color: string;
   accentColor: string;
   facing: 1 | -1; // 1: sağ, -1: sol
@@ -68,6 +84,7 @@ export interface NPCFish {
   chaseTimer?: number;
   fatigueTimer?: number;
   isOpeningMouth?: boolean;
+  schoolId?: string;
 }
 
 export interface HazardItem {
@@ -110,11 +127,13 @@ export interface BossEntity {
   state: 'swim' | 'prepare_charge' | 'charge' | 'recover';
   chargeTargetX?: number;
   chargeTargetY?: number;
+  tailHitCooldown: number;
 }
 
 export interface GameEngineEvents {
   onHUDUpdate: (data: {
     score: number;
+    stageScore: number;
     targetScore: number;
     levelNumber: number;
     tier: FishTier;
@@ -137,32 +156,34 @@ export interface GameEngineEvents {
     bossHP?: number;
     bossMaxHP?: number;
     bossName?: string;
+    livesRemaining: number;
+    respawnTimer: number;
+    frenzyMeter: number;
+    frenzyLevel: 0 | 1 | 2;
+    edibleSpecies: string[];
+    characterName: string;
+    evolutionFeastTimer: number;
   }) => void;
-  onTierUpModal: (tier: FishTier) => void;
-  onLevelAdvance?: (info: {
-    levelNumber: number;
-    pulEarned: number;
-    stars: number;
-    trashCount: number;
-    fishEaten: number;
-  }) => void;
-  onLevelComplete: (result: {
+  onConsumableUsed?: (consumableId: string) => void;
+  onStageAdvance?: (result: {
+    completedStage: number;
+    nextStage: number;
     score: number;
-    stars: number;
+    pulEarned: number;
+    zoneChanged: boolean;
+  }) => void;
+  onRunOver: (result: {
+    reason: string;
+    score: number;
     pulEarned: number;
     pearlEarned: number;
-    trashCount: number;
     fishEaten: number;
-    timeRemaining: number;
-    isDamageless: boolean;
+    trashCount: number;
+    maxCombo: number;
+    maxTierReached: FishTier;
+    stageReached: number;
+    elapsedTimeSec: number;
   }) => void;
-  onGameOver: (
-    reason: string,
-    score: number,
-    pulEarned: number,
-    fishEaten: number,
-    trashCount: number
-  ) => void;
 }
 
 interface ParallaxElement {
@@ -193,6 +214,15 @@ export class GameEngine {
   private animFrameId: number | null = null;
   private lastTime = 0;
   private schoolTimer = 10;
+  private hasFinished = false;
+  private resizeObserver: ResizeObserver | null = null;
+  private largestPlayerSize = 22;
+  private cameraShake = 0;
+  private cameraShakeIntensity = 0;
+  private touchControlActive = false;
+  private smoothedFrameTime = 1 / 60;
+  private adaptiveQuality = 1;
+  private frameCounter = 0;
 
   // Oyuncu Durumu
   public player = {
@@ -219,18 +249,31 @@ export class GameEngine {
     stunTimer: 0,
     isSuctionActive: false,
     invincibleTimer: 0,
+    biteTimer: 0,
+    biteStrength: 0,
   };
 
   // Skor & İlerleme & Dinamik Zorluk
   private score = 0;
+  private stageStartScore = 0;
   private currentTargetScore = 500;
   private comboChain = 0;
   private comboTimer = 0;
   private isFrenzy = false;
-  private frenzyTimer = 0;
-  private timeLeft = 90;
+  private frenzyMeter = 0;
+  private frenzyLevel: 0 | 1 | 2 = 0;
+  private timeLeft = 0;
+  private livesRemaining = 3;
+  private isRespawning = false;
+  private respawnTimer = 0;
   private trashCollected = 0;
+  private trashCollectedRun = 0;
   private fishEatenCount = 0;
+  private pearlsCollected = 0;
+  private maxComboChain = 0;
+  private maxTierReached: FishTier = 1;
+  private superMagnetTimer = 0;
+  private evolutionFeastTimer = 0;
   private wasDamaged = false;
   private elapsedTime = 0;
   public currentDifficultyFactor = 1.0;
@@ -262,23 +305,84 @@ export class GameEngine {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
     this.levelConfig = levelConfig;
-    this.playerStats = playerStats;
+    // React state'ini motor içinden doğrudan değiştirmemek için oturuma özel kopya.
+    this.playerStats = {
+      ...playerStats,
+      upgrades: { ...playerStats.upgrades },
+      consumables: { ...playerStats.consumables },
+    };
     this.events = events;
 
     this.initGame();
   }
 
-  private initGame() {
-    this.canvas.width = GAME_CONSTANTS.CANVAS_WIDTH;
-    this.canvas.height = GAME_CONSTANTS.CANVAS_HEIGHT;
+  private consumeConsumable(id: string): boolean {
+    const count = this.playerStats.consumables[id] || 0;
+    if (count <= 0) return false;
 
-    // Karakter ve Bölüm başlangıç özellikleri
+    this.playerStats.consumables[id] = count - 1;
+    this.events.onConsumableUsed?.(id);
+    return true;
+  }
+
+  private resizeCanvas(initial = false) {
+    const rect = this.canvas.getBoundingClientRect();
+    const metrics = getResponsiveCanvasSize(
+      rect.width || window.innerWidth || GAME_CONSTANTS.CANVAS_WIDTH,
+      rect.height || window.innerHeight || GAME_CONSTANTS.CANVAS_HEIGHT
+    );
+    const width = metrics.canvasWidth;
+    const height = metrics.canvasHeight;
+
+    if (this.canvas.width === width && this.canvas.height === height && !initial) return;
+
+    this.canvas.width = width;
+    this.canvas.height = height;
+
+    const targetWorldWidth = metrics.worldWidth;
+    const targetWorldHeight = metrics.worldHeight;
+    this.WORLD_WIDTH = initial ? targetWorldWidth : Math.max(this.WORLD_WIDTH, targetWorldWidth);
+    this.WORLD_HEIGHT = initial ? targetWorldHeight : Math.max(this.WORLD_HEIGHT, targetWorldHeight);
+
+    if (!initial) {
+      this.player.x = Math.max(30, Math.min(this.WORLD_WIDTH - 30, this.player.x));
+      this.player.y = Math.max(50, Math.min(this.WORLD_HEIGHT - 50, this.player.y));
+      this.cameraX = Math.max(
+        0,
+        Math.min(this.WORLD_WIDTH - this.canvas.width, this.player.x - this.canvas.width / 2)
+      );
+      this.cameraY = Math.max(
+        0,
+        Math.min(this.WORLD_HEIGHT - this.canvas.height, this.player.y - this.canvas.height / 2)
+      );
+    }
+  }
+
+  private initGame() {
+    this.resizeCanvas(true);
+
+    // Karakter ve bölüm başlangıç özellikleri. Eski formül her iki bölümde
+    // bir Tier vererek 15. bölümde maksimum boya ulaştırıyordu; artık büyüme
+    // döngüsü her dalışta oynanabilir kalıyor.
     const char = this.playerStats.selectedCharacterId;
-    const levelBaseTier = Math.max(1, Math.min(GAME_CONSTANTS.MAX_TIER, Math.floor((this.levelConfig.levelNumber - 1) / 2) + 1)) as FishTier;
-    let startTier: FishTier = levelBaseTier;
-    if (char === 'orhan' || this.playerStats.consumables['start_boost'] > 0) {
+    const levelBaseTier = this.levelConfig.isEndlessMode
+      ? 8
+      : Math.min(3, 1 + Math.floor((this.levelConfig.zoneId - 1) / 2));
+    let startTier = levelBaseTier as FishTier;
+
+    if (char === 'orhan') {
       startTier = Math.min(GAME_CONSTANTS.MAX_TIER, startTier + 1) as FishTier;
     }
+    if (this.consumeConsumable('start_boost')) {
+      startTier = Math.min(GAME_CONSTANTS.MAX_TIER, startTier + 1) as FishTier;
+    }
+
+    const startsWithShield =
+      char === 'capkin' || this.consumeConsumable('extra_shield');
+    if (this.consumeConsumable('super_magnet')) {
+      this.superMagnetTimer = 20;
+    }
+    const startsWithFrenzyBait = this.consumeConsumable('second_chance');
 
     // Dünyanın ortasında başlat
     this.player.x = this.WORLD_WIDTH / 2;
@@ -290,19 +394,34 @@ export class GameEngine {
 
     this.player.tier = startTier;
     this.player.xp = 0;
-    this.player.targetXP = getXPForTier(startTier);
+    this.player.targetXP =
+      startTier === GAME_CONSTANTS.MAX_TIER ? getXPForTier(startTier) * 3 : getXPForTier(startTier);
     this.player.size = 22 * Math.pow(GAME_CONSTANTS.TIER_SCALE_FACTOR, startTier - 1);
-    this.player.hasShield = this.playerStats.consumables['extra_shield'] > 0;
-    this.timeLeft = this.levelConfig.timeLimitSec;
+    this.largestPlayerSize = this.player.size;
+    this.player.biteTimer = 0;
+    this.player.biteStrength = 0;
+    this.player.hasShield = startsWithShield;
+    this.timeLeft = 0;
+    this.livesRemaining = 3;
+    this.isRespawning = false;
+    this.respawnTimer = 0;
     this.trashCollected = 0;
+    this.trashCollectedRun = 0;
     this.fishEatenCount = 0;
+    this.pearlsCollected = 0;
+    this.maxComboChain = 0;
+    this.maxTierReached = startTier;
     this.wasDamaged = false;
+    this.hasFinished = false;
     this.score = 0;
+    this.stageStartScore = 0;
     this.currentTargetScore = this.levelConfig.targetScore;
     this.comboChain = 0;
     this.comboTimer = 0;
     this.isFrenzy = false;
-    this.frenzyTimer = 0;
+    this.frenzyMeter = startsWithFrenzyBait ? 40 : 0;
+    this.frenzyLevel = 0;
+    this.evolutionFeastTimer = 0;
     this.elapsedTime = 0;
     this.currentDifficultyFactor = 1.0;
 
@@ -370,7 +489,14 @@ export class GameEngine {
   }
 
   private populateInitialNPCs() {
-    const totalNPCs = 22 + Math.min(12, Math.floor(this.levelConfig.levelNumber / 3));
+    const viewportScale =
+      (this.canvas.width * this.canvas.height) /
+      (GAME_CONSTANTS.CANVAS_WIDTH * GAME_CONSTANTS.CANVAS_HEIGHT);
+    const responsivePopulation = Math.min(30, Math.floor(Math.max(0, viewportScale - 1) * 6));
+    const totalNPCs =
+      22 +
+      responsivePopulation +
+      Math.min(12, Math.floor(this.levelConfig.levelNumber / 3));
     for (let i = 0; i < totalNPCs; i++) {
       this.spawnNPC(true);
     }
@@ -416,19 +542,34 @@ export class GameEngine {
         name: bossName,
         maxHp,
         hp: maxHp,
-        x: this.WORLD_WIDTH / 2,
-        y: this.WORLD_HEIGHT / 2 - 140,
+        x: Math.max(
+          140,
+          Math.min(
+            this.WORLD_WIDTH - 140,
+            this.player.x + (Math.random() < 0.5 ? -1 : 1) * this.canvas.width * 0.48
+          )
+        ),
+        y: Math.max(
+          140,
+          Math.min(this.WORLD_HEIGHT - 140, this.player.y - this.canvas.height * 0.18)
+        ),
         vx: 2.0,
         vy: 0,
-        size: 75,
+        size: 75 + this.levelConfig.zoneId * 18,
         phase: 1,
         isEnraged: false,
         attackTimer: 0,
         facing: 1,
         state: 'swim',
+        tailHitCooldown: 0,
       };
 
-      this.spawnFloatingText(this.WORLD_WIDTH / 2, this.WORLD_HEIGHT / 2 - 200, `👑 ${bossName} SAHADA!`, '#ef4444');
+      this.spawnFloatingText(
+        this.boss.x,
+        this.boss.y - this.boss.size,
+        `👑 ${bossName} SAHADA!`,
+        '#ef4444'
+      );
     }
   }
 
@@ -441,9 +582,14 @@ export class GameEngine {
 
     const baseSpeed = 70 + Math.random() * 20;
     const facing: 1 | -1 = side === -1 ? 1 : -1;
+    const schoolId = `school_${Math.random().toString(36).slice(2, 8)}`;
 
     // Oyuncunun yiyebileceği türlerden sürü seç
-    const preySpeciesList = SPECIES_LIST.filter((s) => s.isPrey && s.tier <= this.player.tier);
+    const preySpeciesList = SPECIES_LIST.filter(
+      (species) =>
+        species.isPrey &&
+        16 * species.sizeMultiplier <= this.player.size * EDIBLE_SIZE_RATIO
+    );
     const chosenSpecies = preySpeciesList.length > 0
       ? preySpeciesList[Math.floor(Math.random() * preySpeciesList.length)]
       : SPECIES_LIST.find((s) => s.id === 'hamsi')!;
@@ -463,12 +609,14 @@ export class GameEngine {
         vy: (Math.random() - 0.5) * 0.15,
         speed: baseSpeed,
         size: 16 * chosenSpecies.sizeMultiplier * 0.88,
+        points: chosenSpecies.points,
         color: chosenSpecies.color,
         accentColor: chosenSpecies.accentColor,
         facing,
         bodyType: chosenSpecies.bodyType,
         swimPhase: Math.random() * Math.PI * 2,
         state: 'wander',
+        schoolId,
       });
     }
 
@@ -494,25 +642,38 @@ export class GameEngine {
     } else if (isPearl) {
       species = SPECIES_LIST.find((s) => s.id === 'pearl_oyster')!;
     } else {
-      // Oyuncu kademesi yükseldikçe deniz oyuncunun boyutuna uygun büyük avlar ve daha üst yırtıcılarla dolar!
-      const minPreyTier = Math.max(1, this.player.tier - 2) as FishTier;
-      const spawnPrey = Math.random() < 0.78; // %78 Yenilebilir Av, %22 Büyük Yırtıcı
+      // Besin zinciri doğrudan görünen boya göre kurulur. Böylece aynı Tier
+      // etiketine güvenmek yerine oyuncu ekranda neyin av, neyin tehdit
+      // olduğunu sezgisel olarak okuyabilir.
+      const playerSize = this.player.size;
+      const roll = Math.random();
       let candidates: typeof SPECIES_LIST = [];
 
-      if (spawnPrey) {
-        // Avlar: Oyuncunun yiyebileceği, boyutuna yakın kademedeki balıklar
-        candidates = SPECIES_LIST.filter((s) => s.isPrey && s.tier <= this.player.tier && s.tier >= minPreyTier);
+      if (roll < 0.68) {
+        candidates = SPECIES_LIST.filter((candidate) => {
+          const size = 16 * candidate.sizeMultiplier;
+          return candidate.isPrey && size <= playerSize * EDIBLE_SIZE_RATIO && size >= playerSize * 0.3;
+        });
+      } else if (roll < 0.82) {
+        candidates = SPECIES_LIST.filter((candidate) => {
+          const size = 16 * candidate.sizeMultiplier;
+          return candidate.isPrey && size > playerSize * EDIBLE_SIZE_RATIO && size <= playerSize * DANGEROUS_SIZE_RATIO;
+        });
       } else {
-        // Yırtıcılar: Oyuncudan 1 kademe büyük tehdit oluşturan balıklar
-        const predatorTier = Math.min(8, this.player.tier + 1) as FishTier;
-        candidates = SPECIES_LIST.filter((s) => s.tier === predatorTier);
+        candidates = SPECIES_LIST.filter((candidate) => {
+          const size = 16 * candidate.sizeMultiplier;
+          return candidate.isPrey && size > playerSize * DANGEROUS_SIZE_RATIO && size <= playerSize * 1.85;
+        });
       }
 
       if (candidates.length === 0) {
-        candidates = SPECIES_LIST.filter((s) => s.isPrey && s.tier <= this.player.tier);
+        candidates = SPECIES_LIST.filter((candidate) => {
+          const size = 16 * candidate.sizeMultiplier;
+          return candidate.isPrey && size <= Math.max(16, playerSize * EDIBLE_SIZE_RATIO);
+        });
       }
 
-      species = candidates[Math.floor(Math.random() * candidates.length)];
+      species = candidates[Math.floor(Math.random() * candidates.length)] || SPECIES_LIST[0];
     }
 
     // Kamera etrafında veya dünya içinde doğma
@@ -547,6 +708,7 @@ export class GameEngine {
       vy: (Math.random() - 0.5) * 0.4,
       speed: baseSpeed,
       size: 16 * species.sizeMultiplier,
+      points: species.points,
       color: species.color,
       accentColor: species.accentColor,
       facing,
@@ -585,36 +747,54 @@ export class GameEngine {
   }
 
   // Kullanıcı Girdi Metotları (Touch / Drag / Tap)
-  public setTargetPosition(clientX: number, clientY: number) {
+  public setTargetPosition(
+    clientX: number,
+    clientY: number,
+    inputType: PointerInputType = 'mouse'
+  ) {
     const rect = this.canvas.getBoundingClientRect();
-    const scaleX = this.canvas.width / rect.width;
-    const scaleY = this.canvas.height / rect.height;
+    const target = mapPointerToWorld({
+      clientX,
+      clientY,
+      inputType,
+      rectLeft: rect.left,
+      rectTop: rect.top,
+      rectWidth: rect.width,
+      rectHeight: rect.height,
+      canvasWidth: this.canvas.width,
+      canvasHeight: this.canvas.height,
+      cameraX: this.cameraX,
+      cameraY: this.cameraY,
+      worldWidth: this.WORLD_WIDTH,
+      worldHeight: this.WORLD_HEIGHT,
+      playerSize: this.player.size,
+    });
+    this.touchControlActive = target.isDirectTouch;
+    this.player.targetX = target.x;
+    this.player.targetY = target.y;
+  }
 
-    const canvasX = (clientX - rect.left) * scaleX;
-    const canvasY = (clientY - rect.top) * scaleY;
-
-    // Ekran koordinatlarını dünya koordinatlarına dönüştür
-    const targetWorldX = Math.max(30, Math.min(this.WORLD_WIDTH - 30, canvasX + this.cameraX));
-    const targetWorldY = Math.max(50, Math.min(this.WORLD_HEIGHT - 50, canvasY + this.cameraY));
-
-    this.player.targetX = targetWorldX;
-    this.player.targetY = targetWorldY;
+  private getDashCooldown(): number {
+    const upgradeLevel = this.playerStats.upgrades['dash_cooldown'] || 0;
+    let cooldown = 2.2 - upgradeLevel * 0.2;
+    if (this.playerStats.selectedCharacterId === 'levo') cooldown *= 0.75;
+    return Math.max(1, cooldown);
   }
 
   public triggerDash() {
     if (this.player.stunTimer > 0) return;
-    if (this.player.isDashing || this.player.dashCooldownTimer > 0) return;
+    if (this.player.isDashing || this.player.dashCharges <= 0) return;
 
     this.player.isDashing = true;
     this.player.dashTimer = GAME_CONSTANTS.DASH_DURATION_SEC;
     this.player.dashFatigueTimer = 0;
+    this.player.dashCharges -= 1;
 
-    // Dash / Boost soğuma süresi (Hızlı dolan boost mekaniği)
-    const upgradeLevel = this.playerStats.upgrades['dash_cooldown'] || 0;
-    const char = this.playerStats.selectedCharacterId;
-    let cd = 2.2 - upgradeLevel * 0.2;
-    if (char === 'levo') cd *= 0.75;
-    this.player.dashCooldownTimer = Math.max(1.0, cd);
+    // Her dolum bir dash hakkını geri getirir. Çift Dash yeteneği artık
+    // gerçekten iki hamlenin arka arkaya kullanılmasına izin verir.
+    if (this.player.dashCooldownTimer <= 0) {
+      this.player.dashCooldownTimer = this.getDashCooldown();
+    }
 
     soundManager.playDash();
     triggerHaptic('medium', this.playerStats.hapticsEnabled);
@@ -640,7 +820,7 @@ export class GameEngine {
     this.player.isSuctionActive = active && this.activeAbilities.has('suction');
   }
 
-  public addAbility(ability: AbilityType) {
+  public addAbility(ability: AbilityType, shouldResume = true) {
     this.activeAbilities.add(ability);
     if (ability === 'shield') {
       this.player.hasShield = true;
@@ -649,7 +829,7 @@ export class GameEngine {
       this.player.dashMaxCharges = 2;
       this.player.dashCharges = 2;
     }
-    this.resume();
+    if (shouldResume) this.resume();
   }
 
   // Ana Oyun Döngüsü
@@ -657,6 +837,9 @@ export class GameEngine {
     this.isRunning = true;
     this.isPaused = false;
     this.lastTime = performance.now();
+    this.resizeCanvas();
+    this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
+    this.resizeObserver.observe(this.canvas);
     soundManager.startAmbientMusic(this.levelConfig.zoneId);
 
     const loop = (currentTime: number) => {
@@ -689,6 +872,8 @@ export class GameEngine {
 
   public stop() {
     this.isRunning = false;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     if (this.animFrameId !== null) {
       cancelAnimationFrame(this.animFrameId);
       this.animFrameId = null;
@@ -700,14 +885,54 @@ export class GameEngine {
   private update(dt: number) {
     // Dinamik Zorluk Ölçekleyici Güncellemesi
     this.elapsedTime += dt;
+    this.frameCounter += 1;
+    this.smoothedFrameTime =
+      this.smoothedFrameTime * 0.94 + dt * 0.06;
+    this.adaptiveQuality =
+      this.smoothedFrameTime > 0.027
+        ? 0.58
+        : this.smoothedFrameTime > 0.021
+          ? 0.76
+          : 1;
+
+    if (this.player.biteTimer > 0) {
+      this.player.biteTimer = Math.max(0, this.player.biteTimer - dt);
+      this.player.biteStrength = Math.sin((this.player.biteTimer / 0.24) * Math.PI);
+    } else {
+      this.player.biteStrength = 0;
+    }
+    if (this.cameraShake > 0) {
+      this.cameraShake = Math.max(0, this.cameraShake - dt);
+    }
+
     const timeFactor = Math.min(0.5, this.elapsedTime / 120); // 2 dakikada %50 kademeli artış
     const tierFactor = (this.player.tier - 1) * 0.12; // Her Tier için %12 zorluk çarpanı
     this.currentDifficultyFactor = 1.0 + timeFactor + tierFactor;
 
-    // Dinamik Popülasyon Dengeleyici (Denizdeki av miktarını bol tutma)
-    const targetNPCCount = Math.min(45, 22 + this.player.tier * 3);
-    if (this.npcs.length < targetNPCCount && Math.random() < 0.14) {
+    // Görüş alanı büyüdükçe balık yoğunluğu da artar; masaüstü tam ekranda
+    // mobil için tasarlanmış 22 balıkla boş bir okyanus görünmez.
+    const viewportScale =
+      (this.canvas.width * this.canvas.height) /
+      (GAME_CONSTANTS.CANVAS_WIDTH * GAME_CONSTANTS.CANVAS_HEIGHT);
+    const idealNPCCount =
+      22 +
+      this.player.tier * 3 +
+      Math.floor(Math.max(0, viewportScale - 1) * 7);
+    const targetNPCCount = Math.min(
+      76,
+      Math.max(22, Math.round(idealNPCCount * this.adaptiveQuality))
+    );
+    if (this.npcs.length < targetNPCCount && Math.random() < Math.min(1, dt * 9)) {
       this.spawnNPC(false);
+    }
+    const npcBudget = targetNPCCount + 22;
+    if (this.npcs.length > npcBudget) {
+      this.npcs.sort(
+        (a, b) =>
+          Math.hypot(a.x - this.player.x, a.y - this.player.y) -
+          Math.hypot(b.x - this.player.x, b.y - this.player.y)
+      );
+      this.npcs.length = npcBudget;
     }
 
     // Parallax Baloncuk Hareketi
@@ -728,31 +953,39 @@ export class GameEngine {
       this.spawnSchoolOfFish();
     }
 
-    // Süre Sayacı
-    this.timeLeft -= dt;
-    if (this.timeLeft <= 0) {
-      this.timeLeft = 0;
-      this.handleTimeOut();
-      return;
+    // Ana koşu zamana karşı değildir; sayaç yalnız hayatta kalma süresini gösterir.
+    this.timeLeft = this.elapsedTime;
+
+    if (this.isRespawning) {
+      this.respawnTimer = Math.max(0, this.respawnTimer - dt);
+      this.player.vx = 0;
+      this.player.vy = 0;
+      this.player.targetX = this.player.x;
+      this.player.targetY = this.player.y;
+      if (this.respawnTimer <= 0) {
+        this.isRespawning = false;
+        this.player.invincibleTimer = 3;
+      }
     }
 
-    // Combo & Frenzy Sayacı
+    if (this.superMagnetTimer > 0) {
+      this.superMagnetTimer = Math.max(0, this.superMagnetTimer - dt);
+    }
+    if (this.evolutionFeastTimer > 0) {
+      this.evolutionFeastTimer = Math.max(0, this.evolutionFeastTimer - dt);
+    }
+
+    // Hızlı ve aralıksız beslenme Frenzy göstergesini doldurur; duraksayınca
+    // hızla boşalır. Frenzy yalnız skor/tempo ödülüdür, dokunulmazlık vermez.
     if (this.comboTimer > 0) {
-      const upgradeBonus = (this.playerStats.upgrades['combo_window'] || 0) * 0.2;
-      const charBonus = this.playerStats.selectedCharacterId === 'cetin' ? 0.5 : 0;
       this.comboTimer -= dt;
-      if (this.comboTimer <= 0) {
-        this.comboChain = 0;
-        this.isFrenzy = false;
-      }
+      if (this.comboTimer <= 0) this.comboChain = 0;
     }
 
-    if (this.isFrenzy) {
-      this.frenzyTimer -= dt;
-      if (this.frenzyTimer <= 0) {
-        this.isFrenzy = false;
-      }
-    }
+    const frenzyDecay = this.playerStats.selectedCharacterId === 'lufer' ? 10 : 14;
+    this.frenzyMeter = Math.max(0, this.frenzyMeter - dt * frenzyDecay);
+    this.frenzyLevel = getFrenzyLevel(this.frenzyMeter);
+    this.isFrenzy = this.frenzyLevel > 0;
 
     // Oyuncu Hareket Güncellemesi
     this.updatePlayer(dt);
@@ -775,28 +1008,38 @@ export class GameEngine {
     // HUD Bildirimi
     this.events.onHUDUpdate({
       score: this.score,
-      targetScore: this.currentTargetScore,
+      stageScore: Math.max(0, this.score - this.stageStartScore),
+      targetScore: this.levelConfig.targetScore,
       levelNumber: this.levelConfig.levelNumber,
       tier: this.player.tier,
       xp: this.player.xp,
       targetXP: this.player.targetXP,
       combo: this.comboChain,
-      multiplier: getComboMultiplier(this.comboChain) * (this.isFrenzy ? 2 : 1),
+      multiplier: getFrenzyMultiplier(this.frenzyLevel),
       isFrenzy: this.isFrenzy,
-      frenzyTimer: this.frenzyTimer,
+      frenzyTimer: this.frenzyMeter,
       timeLeft: Math.ceil(this.timeLeft),
       trashCount: this.trashCollected,
       targetTrash: this.levelConfig.trashCount,
       hasShield: this.player.hasShield,
       activeAbilities: Array.from(this.activeAbilities),
-      canDash: this.player.dashCooldownTimer <= 0 && !this.player.isDashing,
+      canDash: this.player.dashCharges > 0 && !this.player.isDashing,
       dashCharges: this.player.dashCharges,
       dashMaxCharges: this.player.dashMaxCharges,
       dashCooldownTimer: Math.max(0, this.player.dashCooldownTimer),
-      dashCooldownMax: Math.max(1, 2.2 - (this.playerStats.upgrades['dash_cooldown'] || 0) * 0.2),
+      dashCooldownMax: this.getDashCooldown(),
       bossHP: this.boss?.hp,
       bossMaxHP: this.boss?.maxHp,
       bossName: this.boss?.name,
+      livesRemaining: this.livesRemaining,
+      respawnTimer: this.respawnTimer,
+      frenzyMeter: this.frenzyMeter,
+      frenzyLevel: this.frenzyLevel,
+      edibleSpecies: this.getEdibleSpeciesNames(),
+      characterName:
+        CHARACTERS.find((item) => item.id === this.playerStats.selectedCharacterId)?.name ||
+        CHARACTERS[0].name,
+      evolutionFeastTimer: this.evolutionFeastTimer,
     });
   }
 
@@ -829,13 +1072,25 @@ export class GameEngine {
 
     if (this.player.dashCooldownTimer > 0) {
       this.player.dashCooldownTimer -= dt;
+      if (this.player.dashCooldownTimer <= 0) {
+        this.player.dashCharges = Math.min(
+          this.player.dashMaxCharges,
+          this.player.dashCharges + 1
+        );
+        this.player.dashCooldownTimer =
+          this.player.dashCharges < this.player.dashMaxCharges ? this.getDashCooldown() : 0;
+      }
     }
 
     // Hız hesaplama (İlk levellerde ve Tier 1-2'de yormayan yumuşak sürüş)
-    let speed = GAME_CONSTANTS.BASE_SPEED * (this.player.tier === 1 ? 1.05 : 1.0);
+    const character =
+      CHARACTERS.find((item) => item.id === this.playerStats.selectedCharacterId) || CHARACTERS[0];
+    let speed =
+      GAME_CONSTANTS.BASE_SPEED *
+      (this.player.tier === 1 ? 1.05 : 1.0) *
+      (0.9 + character.speed * 0.03);
     if (this.player.isDashing) speed *= GAME_CONSTANTS.DASH_SPEED_MULTIPLIER;
     else if (this.player.dashFatigueTimer > 0 && this.player.tier > 2) speed *= GAME_CONSTANTS.DASH_FATIGUE_SLOW_FACTOR;
-    if (this.isFrenzy) speed *= 1.22;
 
     // Akıntı etkisi (Bölge 3+)
     let currentX = 0;
@@ -854,7 +1109,11 @@ export class GameEngine {
       const targetVy = (dy / dist) * speed;
 
       // Yumuşak su ivmelenmesi (soft acceleration)
-      const accelFactor = Math.min(1, dt * (this.player.isDashing ? 18 : 7.0));
+      const steeringResponsiveness = this.touchControlActive ? 14 : 11;
+      const accelFactor = Math.min(
+        1,
+        dt * (this.player.isDashing ? 22 : steeringResponsiveness)
+      );
       this.player.vx += (targetVx - this.player.vx) * accelFactor;
       this.player.vy += (targetVy - this.player.vy) * accelFactor;
     } else {
@@ -888,26 +1147,37 @@ export class GameEngine {
     this.player.swimPhase += dt * (this.player.isDashing ? 24 : 12);
 
     // Otomatik Büyüme Mıknatısı (Büyüdükçe çevre etki alanı ve emiş gücü genişler!)
-    const isMagnetActive = this.activeAbilities.has('magnet') || this.playerStats.consumables['super_magnet'] > 0 || this.isFrenzy;
-    const baseMagnetRange = (50 + this.player.tier * 25) + (isMagnetActive ? 90 : 0) + (this.playerStats.upgrades['magnet_range'] || 0) * 20;
+    const isMagnetActive =
+      this.activeAbilities.has('magnet') || this.superMagnetTimer > 0;
+    const magnetUpgrade = this.playerStats.upgrades['magnet_range'] || 0;
+    const baseMagnetRange =
+      18 +
+      this.player.size * 0.18 +
+      (isMagnetActive ? 36 : 0) +
+      magnetUpgrade * 5;
 
-    this.npcs.forEach((npc) => {
-      if (npc.tier <= this.player.tier || npc.isTrash || npc.isGold || npc.isPearl || this.isFrenzy) {
-        const ndx = this.player.x - npc.x;
-        const ndy = this.player.y - npc.y;
-        const ndist = Math.hypot(ndx, ndy);
-        if (ndist < baseMagnetRange && ndist > 5) {
-          const pullSpeed = (isMagnetActive ? 180 : 70) + (this.player.tier * 15);
-          npc.x += (ndx / ndist) * pullSpeed * dt;
-          npc.y += (ndy / ndist) * pullSpeed * dt;
-        }
+    for (const npc of this.npcs) {
+      if (!this.canEat(npc) && !npc.isTrash && !npc.isGold && !npc.isPearl) continue;
+      const ndx = this.player.x - npc.x;
+      const ndy = this.player.y - npc.y;
+      const distanceSquared = ndx * ndx + ndy * ndy;
+      if (
+        distanceSquared >= baseMagnetRange * baseMagnetRange ||
+        distanceSquared <= 25
+      ) {
+        continue;
       }
-    });
+      const distance = Math.sqrt(distanceSquared);
+      const pullSpeed =
+        (isMagnetActive ? 105 : 34) + Math.min(30, this.player.size * 0.16);
+      npc.x += (ndx / distance) * pullSpeed * dt;
+      npc.y += (ndy / distance) * pullSpeed * dt;
+    }
 
     // Emiş Yeteneği (Basılı tutunca önündeki avları çeker)
     if (this.player.isSuctionActive) {
       this.npcs.forEach((npc) => {
-        if (npc.tier < this.player.tier) {
+        if (this.canEat(npc)) {
           const ndx = this.player.x - npc.x;
           const ndy = this.player.y - npc.y;
           const ndist = Math.hypot(ndx, ndy);
@@ -920,8 +1190,36 @@ export class GameEngine {
     }
   }
 
+  private canEat(npc: NPCFish): boolean {
+    return getFoodRelationship(this.player.size, npc.size) === 'prey';
+  }
+
+  private isDangerous(npc: NPCFish): boolean {
+    return getFoodRelationship(this.player.size, npc.size) === 'predator';
+  }
+
+  private getEdibleSpeciesNames(): string[] {
+    return SPECIES_LIST
+      .filter(
+        (species) =>
+          species.isPrey &&
+          getFoodRelationship(this.player.size, 16 * species.sizeMultiplier) === 'prey'
+      )
+      .slice(-3)
+      .map((species) => species.name);
+  }
+
   private updateNPCs(dt: number) {
-    const currentSpeedOffset = this.levelConfig.hasCurrent ? (this.levelConfig.currentVector?.x || 0) * dt : 0;
+    const currentSpeedOffset = this.levelConfig.hasCurrent
+      ? (this.levelConfig.currentVector?.x || 0) * dt
+      : 0;
+    const schoolGroups = new Map<string, NPCFish[]>();
+    for (const fish of this.npcs) {
+      if (!fish.schoolId) continue;
+      const group = schoolGroups.get(fish.schoolId);
+      if (group) group.push(fish);
+      else schoolGroups.set(fish.schoolId, [fish]);
+    }
 
     for (let i = this.npcs.length - 1; i >= 0; i--) {
       const npc = this.npcs[i];
@@ -931,60 +1229,109 @@ export class GameEngine {
         npc.fatigueTimer = (npc.fatigueTimer || 0) - dt;
       }
 
+      // Sürü balıkları komşularıyla hizalanır, merkeze yaklaşır ve üst üste
+      // binmemek için ayrışır. Oyuncu yaklaşınca aşağıdaki flee davranışı
+      // bu kuvvetlerin önüne geçerek sürüyü doğal biçimde dağıtır.
+      if (
+        npc.schoolId &&
+        npc.state === 'wander' &&
+        (this.adaptiveQuality > 0.7 || this.frameCounter % 2 === 0)
+      ) {
+        const group = schoolGroups.get(npc.schoolId) || [];
+        const neighbors = group.filter((other) => {
+          if (other === npc) return false;
+          const dx = other.x - npc.x;
+          const dy = other.y - npc.y;
+          return dx * dx + dy * dy < 95 * 95;
+        });
+
+        if (neighbors.length > 0) {
+          let averageX = 0;
+          let averageY = 0;
+          let averageVx = 0;
+          let averageVy = 0;
+          let separationX = 0;
+          let separationY = 0;
+
+          for (const neighbor of neighbors) {
+            averageX += neighbor.x;
+            averageY += neighbor.y;
+            averageVx += neighbor.vx;
+            averageVy += neighbor.vy;
+            const dx = npc.x - neighbor.x;
+            const dy = npc.y - neighbor.y;
+            const distance = Math.max(1, Math.hypot(dx, dy));
+            if (distance < 28) {
+              separationX += dx / distance;
+              separationY += dy / distance;
+            }
+          }
+
+          const count = neighbors.length;
+          averageX /= count;
+          averageY /= count;
+          averageVx /= count;
+          averageVy /= count;
+          npc.vx +=
+            (averageX - npc.x) * 0.0007 +
+            (averageVx - npc.vx) * 0.045 +
+            separationX * 0.025;
+          npc.vy +=
+            (averageY - npc.y) * 0.0007 +
+            (averageVy - npc.vy) * 0.045 +
+            separationY * 0.025;
+
+          const maxVelocity = npc.speed / 60;
+          const velocity = Math.hypot(npc.vx, npc.vy);
+          if (velocity > maxVelocity) {
+            npc.vx = (npc.vx / velocity) * maxVelocity;
+            npc.vy = (npc.vy / velocity) * maxVelocity;
+          }
+        }
+      }
+
       // AI Davranışları
       const distToPlayer = Math.hypot(this.player.x - npc.x, this.player.y - npc.y);
       const isGhostActive = this.activeAbilities.has('ghost') && this.player.ghostTimer > 0;
 
       if (!npc.isTrash && !npc.isPearl) {
-        if (npc.tier > this.player.tier && !isGhostActive) {
-          // 10 Saniyelik Süper Avcılık Modunda Büyük Balıklar Saldıramaz ve Kaçar!
-          if (this.isFrenzy) {
-            npc.state = 'flee';
-            npc.isOpeningMouth = false;
-            const dirX = npc.x - this.player.x;
-            const dirY = npc.y - this.player.y;
+        if (this.isDangerous(npc) && !isGhostActive) {
+          const isFatigued = (npc.fatigueTimer || 0) > 0;
+          // İlk levellerde (Tier 1-2) oyuncuyu yormamak için kovalama mesafesi çok küçüktür (60px)
+          const chaseDetectionRadius = this.player.tier === 1 ? 60 : (npc.size < this.player.size * 1.4 ? 95 : 85);
+
+          if (distToPlayer < chaseDetectionRadius && !isFatigued) {
+            // Büyük avcı oyuncuyu kovalar (makul ve yavaş hızla)
+            npc.state = 'chase';
+            npc.chaseTimer = (npc.chaseTimer || 0) + dt;
+
+            const dirX = this.player.x - npc.x;
+            const dirY = this.player.y - npc.y;
             const d = Math.max(1, Math.hypot(dirX, dirY));
-            npc.vx = (dirX / d) * ((npc.speed * 1.1) / 60);
-            npc.vy = (dirY / d) * ((npc.speed * 1.1) / 60);
+            const speedFactor = this.player.tier === 1 ? 0.6 : 0.85;
+            npc.vx = (dirX / d) * ((npc.speed * speedFactor) / 60);
+            npc.vy = (dirY / d) * ((npc.speed * speedFactor) / 60);
             npc.facing = npc.vx > 0 ? 1 : -1;
+
+            // Kovalamaca Limiti: 1.4 saniyede kovalayamazsa hemen yorulur!
+            if (npc.chaseTimer > 1.4) {
+              npc.state = 'wander';
+              npc.chaseTimer = 0;
+              npc.fatigueTimer = 5.0; // 5.0 saniye boyunca tamamen yorulur
+              npc.facing = -npc.facing as 1 | -1;
+              npc.vx = npc.facing * ((npc.speed * 0.5) / 60);
+              npc.vy = (Math.random() - 0.5) * 0.2;
+              this.spawnFloatingText(npc.x, npc.y - 15, 'Yuruldu! 💦', '#94a3b8');
+            }
           } else {
-            const isFatigued = (npc.fatigueTimer || 0) > 0;
-            // İlk levellerde (Tier 1-2) oyuncuyu yormamak için kovalama mesafesi çok küçüktür (60px)
-            const chaseDetectionRadius = this.player.tier === 1 ? 60 : (npc.tier - this.player.tier === 1 ? 95 : 85);
-
-            if (distToPlayer < chaseDetectionRadius && !isFatigued) {
-              // Büyük avcı oyuncuyu kovalar (makul ve yavaş hızla)
-              npc.state = 'chase';
-              npc.chaseTimer = (npc.chaseTimer || 0) + dt;
-
-              const dirX = this.player.x - npc.x;
-              const dirY = this.player.y - npc.y;
-              const d = Math.max(1, Math.hypot(dirX, dirY));
-              const speedFactor = this.player.tier === 1 ? 0.6 : 0.85;
-              npc.vx = (dirX / d) * ((npc.speed * speedFactor) / 60);
-              npc.vy = (dirY / d) * ((npc.speed * speedFactor) / 60);
-              npc.facing = npc.vx > 0 ? 1 : -1;
-
-              // Kovalamaca Limiti: 1.4 saniyede kovalayamazsa hemen yorulur!
-              if (npc.chaseTimer > 1.4) {
-                npc.state = 'wander';
-                npc.chaseTimer = 0;
-                npc.fatigueTimer = 5.0; // 5.0 saniye boyunca tamamen yorulur
-                npc.facing = -npc.facing as 1 | -1;
-                npc.vx = npc.facing * ((npc.speed * 0.5) / 60);
-                npc.vy = (Math.random() - 0.5) * 0.2;
-                this.spawnFloatingText(npc.x, npc.y - 15, 'Yuruldu! 💦', '#94a3b8');
-              }
-            } else {
-              if (npc.state === 'chase' && (distToPlayer > 110 || isFatigued)) {
-                npc.state = 'wander';
-                npc.chaseTimer = 0;
-                npc.vx = npc.facing * (npc.speed / 60);
-                npc.vy = (Math.random() - 0.5) * 0.4;
-              }
+            if (npc.state === 'chase' && (distToPlayer > 110 || isFatigued)) {
+              npc.state = 'wander';
+              npc.chaseTimer = 0;
+              npc.vx = npc.facing * (npc.speed / 60);
+              npc.vy = (Math.random() - 0.5) * 0.4;
             }
           }
-        } else if (npc.tier <= this.player.tier && distToPlayer < 50) {
+        } else if (this.canEat(npc) && distToPlayer < 50) {
           // Küçük av oyuncudan hafifçe kaçar (Sürüler dağılmaz, rahatça avlanabilir)
           npc.state = 'flee';
           const dirX = npc.x - this.player.x;
@@ -1022,14 +1369,14 @@ export class GameEngine {
       }
 
       // Çarpışma ve Ağız Kontrolü
-      if (npc.tier > this.player.tier && !npc.isTrash && !npc.isPearl) {
+      if (this.isDangerous(npc) && !npc.isTrash && !npc.isPearl) {
         const mouthX = npc.x + npc.facing * (npc.size * 0.45);
         const mouthY = npc.y;
         const distToMouth = Math.hypot(this.player.x - mouthX, this.player.y - mouthY);
         const distToBody = Math.hypot(this.player.x - npc.x, this.player.y - npc.y);
 
-        // Süper Avcılık Modunda büyük balık ağzını açamaz
-        npc.isOpeningMouth = !this.isFrenzy && distToMouth < 85;
+        // Avcı yaklaşırken çenesini önceden açarak tehlikeyi görsel olarak haber verir.
+        npc.isOpeningMouth = distToMouth < Math.max(85, npc.size * 1.8);
 
         const mouthHitRadius = (this.player.size + npc.size * 0.3) * 0.45 * GAME_CONSTANTS.COLLISION_TOLERANCE_RATIO;
         const bodyHitRadius = (this.player.size + npc.size) * 0.45 * GAME_CONSTANTS.COLLISION_TOLERANCE_RATIO;
@@ -1038,9 +1385,31 @@ export class GameEngine {
           this.handleCollision(npc, i);
         }
       } else {
-        // Normal Avlanma ve Çöp/Ödül Toplama
-        const hitRadius = (this.player.size + npc.size) * 0.45 * GAME_CONSTANTS.COLLISION_TOLERANCE_RATIO;
-        if (distToPlayer < hitRadius) {
+        const bodyHitRadius =
+          (this.player.size + npc.size) *
+          0.45 *
+          GAME_CONSTANTS.COLLISION_TOLERANCE_RATIO;
+
+        if (npc.isTrash || npc.isPearl || npc.isGold) {
+          if (distToPlayer < bodyHitRadius) this.handleCollision(npc, i);
+        } else if (this.canEat(npc)) {
+          // Yeme yalnız oyuncunun önündeki ağız bölgesinde gerçekleşir; balığın
+          // kuyruğuyla temas etmek artık geriye doğru "otomatik yeme" üretmez.
+          const playerMouthX =
+            this.player.x + this.player.facing * this.player.size * 0.58;
+          const playerMouthY = this.player.y;
+          const distanceToPlayerMouth = Math.hypot(
+            npc.x - playerMouthX,
+            npc.y - playerMouthY
+          );
+          const mouthRadius =
+            (this.player.size * 0.34 + npc.size * 0.38) *
+            GAME_CONSTANTS.COLLISION_TOLERANCE_RATIO;
+
+          if (distanceToPlayerMouth < mouthRadius) {
+            this.handleCollision(npc, i);
+          }
+        } else if (distToPlayer < bodyHitRadius) {
           this.handleCollision(npc, i);
         }
       }
@@ -1059,6 +1428,7 @@ export class GameEngine {
     if (npc.isTrash) {
       this.npcs.splice(index, 1);
       this.trashCollected++;
+      this.trashCollectedRun++;
       this.score += GAME_CONSTANTS.TRASH_POINTS;
       soundManager.playTrashCollect();
       triggerHaptic('light', this.playerStats.hapticsEnabled);
@@ -1072,11 +1442,12 @@ export class GameEngine {
     if (npc.isPearl) {
       this.npcs.splice(index, 1);
       this.score += 200;
-      this.playerStats.pearl += 1;
+      this.pearlsCollected += 1;
       soundManager.playPearlCollect();
       triggerHaptic('medium', this.playerStats.hapticsEnabled);
       this.spawnFloatingText(npc.x, npc.y, '+1 İnci! ✨', '#c084fc');
       this.addBiteParticles(npc.x, npc.y, '#e0e7ff');
+      this.checkLevelObjective();
       return;
     }
 
@@ -1088,66 +1459,89 @@ export class GameEngine {
       triggerHaptic('heavy', this.playerStats.hapticsEnabled);
       this.spawnFloatingText(npc.x, npc.y, `+${goldPts} ALTIN!`, '#fbbf24');
       this.addBiteParticles(npc.x, npc.y, '#fbbf24');
+      this.checkLevelObjective();
       return;
     }
 
-    // 3. AV / YIRTICI TIER KONTROLÜ
-    if (npc.tier <= this.player.tier) {
+    // Boyu oyuncuya çok yakın balıklar ne avdır ne de ölümcüldür; çarpışma
+    // iki balığı ayırır ve hangi yöne büyünmesi gerektiğini öğretir.
+    if (!this.canEat(npc) && !this.isDangerous(npc)) {
+      const dx = this.player.x - npc.x;
+      const dy = this.player.y - npc.y;
+      const distance = Math.max(1, Math.hypot(dx, dy));
+      this.player.x += (dx / distance) * 10;
+      this.player.y += (dy / distance) * 10;
+      npc.x -= (dx / distance) * 10;
+      npc.y -= (dy / distance) * 10;
+      this.player.invincibleTimer = 0.35;
+      this.spawnFloatingText(npc.x, npc.y - 12, 'Biraz daha büyü!', '#fbbf24');
+      return;
+    }
+
+    // 3. BOYA DAYALI AV / YIRTICI KONTROLÜ
+    if (this.canEat(npc)) {
       // OYUNCU YER (Ye & Büyü)
       this.npcs.splice(index, 1);
       this.fishEatenCount++;
+      this.player.biteTimer = 0.24;
+      this.player.biteStrength = 0.15;
+      this.player.vx += this.player.facing * Math.min(55, 18 + npc.size * 0.45);
+      this.cameraShake = 0.1;
+      this.cameraShakeIntensity = Math.min(5, 1.2 + npc.size * 0.035);
 
-      // Combo & 10 Saniyelik Süper Avcılık
+      // Hızlı beslenme zinciri Frenzy barını doldurur. İlk eşik x2,
+      // ikinci eşik x3 skor verir; büyük balıklara karşı koruma sağlamaz.
       this.comboChain++;
+      this.maxComboChain = Math.max(this.maxComboChain, this.comboChain);
       const comboBonusWindow = (this.playerStats.upgrades['combo_window'] || 0) * 0.2;
-      this.comboTimer = GAME_CONSTANTS.COMBO_WINDOW_DEFAULT_SEC + comboBonusWindow;
+      const characterComboBonus = this.playerStats.selectedCharacterId === 'cetin' ? 0.5 : 0;
+      this.comboTimer =
+        GAME_CONSTANTS.COMBO_WINDOW_DEFAULT_SEC + comboBonusWindow + characterComboBonus;
 
-      const mult = getComboMultiplier(this.comboChain);
-      
-      // Her 8 balık yendiğinde veya Combo maksimuma ulaştığında 10 SANİYELİK SÜPER AVCILIK MODU tetiklenir!
-      if (this.fishEatenCount % 8 === 0 || (mult >= GAME_CONSTANTS.MAX_COMBO_MULTIPLIER && !this.isFrenzy)) {
-        this.isFrenzy = true;
-        this.frenzyTimer = 10.0; // Tam 10 Saniyelik Güçlü Avcılık Süresi
+      const previousFrenzyLevel = this.frenzyLevel;
+      this.frenzyMeter = Math.min(
+        200,
+        this.frenzyMeter + (this.activeAbilities.has('combo_master') ? 26 : 20)
+      );
+      this.frenzyLevel = getFrenzyLevel(this.frenzyMeter);
+      this.isFrenzy = this.frenzyLevel > 0;
+
+      if (this.frenzyLevel > previousFrenzyLevel) {
         soundManager.playFrenzyStart();
         triggerHaptic('heavy', this.playerStats.hapticsEnabled);
-        this.spawnFloatingText(this.player.x, this.player.y - 35, '10sn SÜPER AVCILIK! 🛡️⚡', '#f59e0b');
+        this.spawnFloatingText(
+          this.player.x,
+          this.player.y - 35,
+          this.frenzyLevel === 2 ? 'DOUBLE FRENZY! x3 🔥' : 'FEEDING FRENZY! x2',
+          '#f59e0b'
+        );
       }
 
-      const totalMult = mult * (this.isFrenzy ? 2 : 1);
-      const earnedScore = npc.tier * 10 * totalMult;
+      const totalMult = getFrenzyMultiplier(this.frenzyLevel);
+      const earnedScore = npc.points * totalMult;
       this.score += earnedScore;
 
-      // XP & Kademeli Büyüme: Kademe farkına göre doyuruculuk hesabı
-      const tierDiff = this.player.tier - npc.tier;
-      let baseXP = npc.tier * 24;
-      let isSmallPrey = false;
-
-      if (tierDiff > 0) {
-        if (tierDiff === 1) {
-          baseXP = Math.round(baseXP * 0.40); // 1 Kademe küçük: %40 Doyuruculuk
-        } else if (tierDiff === 2) {
-          baseXP = Math.round(baseXP * 0.15); // 2 Kademe küçük: %15 Doyuruculuk
-          isSmallPrey = true;
-        } else {
-          baseXP = 2; // 3+ Kademe küçük: Neredeyse hiç doyurmaz! (2 XP)
-          isSmallPrey = true;
-        }
-      }
+      // Boyuna yakın av daha doyurucudur; çok küçük balık skor zincirini
+      // korur ama büyüme barını yavaş doldurur.
+      const preyRatio = npc.size / Math.max(1, this.player.size);
+      const normalizedNutrition = Math.max(
+        0.05,
+        Math.min(1, preyRatio / EDIBLE_SIZE_RATIO)
+      );
+      const nutritionFactor = Math.pow(normalizedNutrition, 3);
+      const fullNutritionXP = 18 + npc.tier * 15;
+      const baseXP = Math.max(1, Math.round(fullNutritionXP * nutritionFactor));
+      const isSmallPrey = preyRatio < 0.52;
 
       this.player.xp += baseXP;
-
-      // Her yenilen balıkla kademeli olarak görsel ve fiziksel olarak büyü
-      const currentTierBaseSize = 22 * Math.pow(GAME_CONSTANTS.TIER_SCALE_FACTOR, this.player.tier - 1);
-      const nextTierBaseSize = 22 * Math.pow(GAME_CONSTANTS.TIER_SCALE_FACTOR, Math.min(GAME_CONSTANTS.MAX_TIER - 1, this.player.tier));
-      const xpProgress = Math.min(1, this.player.xp / Math.max(1, this.player.targetXP));
-      this.player.size = currentTierBaseSize + (nextTierBaseSize - currentTierBaseSize) * xpProgress * 0.75;
+      this.updatePlayerGrowth();
 
       if (this.player.xp >= this.player.targetXP && this.player.tier < GAME_CONSTANTS.MAX_TIER) {
         this.handleTierUp();
       }
 
       soundManager.playEat(npc.tier);
-      soundManager.playCombo(mult);
+      soundManager.playCombo(totalMult);
       triggerHaptic('light', this.playerStats.hapticsEnabled);
 
       if (isSmallPrey) {
@@ -1165,16 +1559,6 @@ export class GameEngine {
       this.checkLevelObjective();
     } else {
       // BÜYÜK YIRTICI
-      // 10 Saniyelik Süper Avcılık Modunda Büyük Balıklar Oyuncuya Asla Hasar Veremez!
-      if (this.isFrenzy) {
-        this.score += 150;
-        this.spawnFloatingText(npc.x, npc.y, 'Büyük Balık Kaçtı! 🛡️', '#38bdf8');
-        this.addBiteParticles(npc.x, npc.y, '#f59e0b');
-        npc.vx *= -1.5;
-        npc.vy *= -1.5;
-        return;
-      }
-
       if (this.player.hasShield) {
         this.player.hasShield = false;
         this.player.invincibleTimer = 1.5;
@@ -1198,20 +1582,72 @@ export class GameEngine {
     }
   }
 
+  private commitGrowthSize(candidateSize: number) {
+    this.largestPlayerSize = preserveLargestSize(
+      this.largestPlayerSize,
+      candidateSize
+    );
+    this.player.size = this.largestPlayerSize;
+  }
+
+  private updatePlayerGrowth() {
+    const baseSize = 22 * Math.pow(GAME_CONSTANTS.TIER_SCALE_FACTOR, this.player.tier - 1);
+    const progress = Math.min(1, this.player.xp / Math.max(1, this.player.targetXP));
+
+    if (this.player.tier === GAME_CONSTANTS.MAX_TIER) {
+      // Son besin sınıfında büyüme bitmez; oyuncu mavi balinaya kadar uzanan
+      // son av zincirini açabilmek için %55 daha büyüyebilir.
+      this.commitGrowthSize(baseSize * (1 + progress * 0.55));
+      return;
+    }
+
+    const nextSize = 22 * Math.pow(GAME_CONSTANTS.TIER_SCALE_FACTOR, this.player.tier);
+    this.commitGrowthSize(baseSize + (nextSize - baseSize) * progress);
+  }
+
   private handleTierUp() {
-    this.player.tier = Math.min(GAME_CONSTANTS.MAX_TIER, (this.player.tier + 1) as FishTier) as FishTier;
+    this.player.tier = Math.min(
+      GAME_CONSTANTS.MAX_TIER,
+      (this.player.tier + 1) as FishTier
+    ) as FishTier;
+    this.maxTierReached = Math.max(this.maxTierReached, this.player.tier) as FishTier;
     this.player.xp = 0;
-    this.player.targetXP = getXPForTier(this.player.tier);
-    this.player.size = 22 * Math.pow(GAME_CONSTANTS.TIER_SCALE_FACTOR, this.player.tier - 1);
+    this.player.targetXP =
+      this.player.tier === GAME_CONSTANTS.MAX_TIER
+        ? getXPForTier(this.player.tier) * 3
+        : getXPForTier(this.player.tier);
+    this.commitGrowthSize(
+      22 * Math.pow(GAME_CONSTANTS.TIER_SCALE_FACTOR, this.player.tier - 1)
+    );
+    this.evolutionFeastTimer = Math.min(10, 6 + this.player.tier * 0.45);
     this.score += GAME_CONSTANTS.TIER_UP_BONUS;
+
+    const automaticRewards: Partial<Record<FishTier, AbilityType>> = {
+      2: 'magnet',
+      3: 'double_dash',
+      4: 'shield',
+      5: 'combo_master',
+      6: 'poison_resist',
+      7: 'lucky_scale',
+      8: 'shield',
+    };
+    const reward = automaticRewards[this.player.tier];
+    if (reward) this.addAbility(reward, false);
 
     soundManager.playTierUp();
     triggerHaptic('heavy', this.playerStats.hapticsEnabled);
-    this.spawnFloatingText(this.player.x, this.player.y - 40, `TIER ${this.player.tier}! 🌟`, '#ec4899');
-
-    // Roguelite 3'ten 1 yetenek seçimi modalını aç
-    this.pause();
-    this.events.onTierUpModal(this.player.tier);
+    this.spawnFloatingText(
+      this.player.x,
+      this.player.y - 48,
+      `BOY ${this.player.tier}! ${reward ? 'YENİ YETENEK' : ''} 🌟`,
+      '#ec4899'
+    );
+    this.spawnFloatingText(
+      this.player.x,
+      this.player.y - 20,
+      `${Math.ceil(this.evolutionFeastTimer)}sn DENİZANASI AVI!`,
+      '#a78bfa'
+    );
   }
 
   private updateHazards(dt: number) {
@@ -1226,20 +1662,42 @@ export class GameEngine {
       h.x += h.vx * 60 * dt;
       h.y += h.vy * 60 * dt;
 
-      if (h.x < 10 || h.x > this.canvas.width - 10) h.vx *= -1;
-      if (h.y < 40 || h.y > this.canvas.height - 40) h.vy *= -1;
+      if (h.x < 30 || h.x > this.WORLD_WIDTH - 30) h.vx *= -1;
+      if (h.y < 50 || h.y > this.WORLD_HEIGHT - 50) h.vy *= -1;
 
       // Çarpışma
       const dist = Math.hypot(this.player.x - h.x, this.player.y - h.y);
       if (dist < (this.player.size + h.size) * 0.45) {
         if (h.type === 'jellyfish') {
-          // Sersemletme & Bağışıklık Penceresi
+          if (this.evolutionFeastTimer > 0) {
+            this.hazards.splice(i, 1);
+            const jellyXP = Math.max(12, Math.round(this.player.targetXP * 0.055));
+            this.player.xp += jellyXP;
+            this.updatePlayerGrowth();
+            this.score += 180 * (this.frenzyLevel + 1);
+            this.player.biteTimer = 0.24;
+            this.cameraShake = 0.12;
+            this.cameraShakeIntensity = 4;
+            this.addBiteParticles(h.x, h.y, '#c084fc', '#f0abfc');
+            this.spawnFloatingText(h.x, h.y, `Denizanası +${jellyXP} XP`, '#d8b4fe');
+            soundManager.playEat(Math.min(8, this.player.tier));
+            triggerHaptic('medium', this.playerStats.hapticsEnabled);
+            if (
+              this.player.xp >= this.player.targetXP &&
+              this.player.tier < GAME_CONSTANTS.MAX_TIER
+            ) {
+              this.handleTierUp();
+            }
+            this.checkLevelObjective();
+            continue;
+          }
+
+          // Normal durumda denizanası yenmez; temas kısa şok ve geri tepme verir.
           if (this.player.stunTimer <= 0 && this.player.invincibleTimer <= 0) {
             const resist = this.activeAbilities.has('poison_resist') ? 0.25 : 0.45;
             this.player.stunTimer = resist;
-            this.player.invincibleTimer = 1.8; // 1.8 saniye tekrar şok olmama bağışıklığı
+            this.player.invincibleTimer = 1.8;
 
-            // Denizanasından geriye doğru fırlatma (Knockback)
             const pushAngle = Math.atan2(this.player.y - h.y, this.player.x - h.x);
             const pushSpeed = 320;
             this.player.vx = Math.cos(pushAngle) * pushSpeed;
@@ -1332,6 +1790,7 @@ export class GameEngine {
 
     const b = this.boss;
     b.attackTimer += dt;
+    b.tailHitCooldown = Math.max(0, b.tailHitCooldown - dt);
 
     // Enraged Faz Kontrolü (%50 HP Altı)
     if (b.hp <= b.maxHp * 0.5 && !b.isEnraged) {
@@ -1393,129 +1852,149 @@ export class GameEngine {
       }
     }
 
-    // Boss ve Oyuncu Çarpışması
+    // Boss yalnız arkasındaki parlayan kuyruk zayıf noktasından ısırılabilir.
     const distToPlayer = Math.hypot(this.player.x - b.x, this.player.y - b.y);
-    const bossHitRadius = (this.player.size + b.size) * 0.45;
+    const bossHitRadius = (this.player.size + b.size) * 0.43;
+    const tailBite = getBossTailBite({
+      bossX: b.x,
+      bossY: b.y,
+      bossSize: b.size,
+      bossFacing: b.facing,
+      playerX: this.player.x,
+      playerY: this.player.y,
+      playerSize: this.player.size,
+      playerFacing: this.player.facing,
+    });
+    const { tailX, tailY } = tailBite;
+
+    if (tailBite.canDamage && b.tailHitCooldown <= 0) {
+      const biteDamage = 10 + this.player.tier * 2;
+      b.hp = Math.max(0, b.hp - biteDamage);
+      b.tailHitCooldown = 0.58;
+      this.player.biteTimer = 0.24;
+      this.player.biteStrength = 0.2;
+      this.player.invincibleTimer = 0.5;
+      this.cameraShake = 0.18;
+      this.cameraShakeIntensity = 7;
+      this.score += biteDamage * 12;
+      this.addBiteParticles(tailX, tailY, '#f59e0b', '#fff7ed');
+      this.spawnFloatingText(tailX, tailY - 24, `KUYRUK ISIRIĞI -${biteDamage}`, '#fbbf24');
+      soundManager.playEat(Math.min(8, this.player.tier));
+      triggerHaptic('heavy', this.playerStats.hapticsEnabled);
+      b.vx += b.facing * 0.7;
+    }
 
     if (distToPlayer < bossHitRadius && this.player.invincibleTimer <= 0) {
       if (this.player.isDashing) {
-        // Dash Hamlesi Boss'a Hasar Verir!
-        b.hp = Math.max(0, b.hp - 18);
-        this.player.invincibleTimer = 1.0;
-        soundManager.playVictory();
-        triggerHaptic('heavy', this.playerStats.hapticsEnabled);
-        this.spawnFloatingText(b.x, b.y - 30, '💥 -18 HP BOSS DARBESİ!', '#f59e0b');
-        this.addBiteParticles(b.x, b.y, '#f59e0b');
-
-        b.x += (b.x - this.player.x) * 0.4;
-        b.y += (b.y - this.player.y) * 0.4;
+        this.player.invincibleTimer = 0.45;
+        this.player.vx = -b.facing * 240;
+        this.spawnFloatingText(
+          this.player.x,
+          this.player.y - 20,
+          'ÖNDEN HASAR VEREMEZSİN!',
+          '#fca5a5'
+        );
+      } else if (this.player.hasShield) {
+        this.player.hasShield = false;
+        this.player.invincibleTimer = 1.5;
+        soundManager.playShieldBreak();
+        this.spawnFloatingText(this.player.x, this.player.y - 20, 'Kalkan Kırıldı!', '#3b82f6');
       } else {
-        if (this.player.hasShield) {
-          this.player.hasShield = false;
-          this.player.invincibleTimer = 1.5;
-          soundManager.playShieldBreak();
-          this.spawnFloatingText(this.player.x, this.player.y - 20, 'Kalkan Kırıldı!', '#3b82f6');
-        } else {
-          this.wasDamaged = true;
-          this.handlePlayerDeath(`${b.name} Seni Ezdi!`);
-          return;
-        }
+        this.wasDamaged = true;
+        this.handlePlayerDeath(`${b.name} Seni Ezdi!`);
+        return;
       }
     }
 
     // Boss Ölüm Kontrolü
     if (b.hp <= 0) {
       this.score += 2500;
-      this.playerStats.pul += 500;
-      this.playerStats.pearl += 3;
       soundManager.playVictory();
       triggerHaptic('heavy', this.playerStats.hapticsEnabled);
       this.spawnFloatingText(this.player.x, this.player.y - 60, '👑 BOSS YENİLDİ! (+500 Pul, +3 İnci)', '#f59e0b');
       this.addBiteParticles(b.x, b.y, '#facc15');
       this.boss = null;
-      this.handleVictory();
+      this.advanceToNextStage();
     }
   }
 
   private checkLevelObjective() {
-    if (this.score >= this.currentTargetScore && this.trashCollected >= this.levelConfig.trashCount) {
-      this.advanceToNextLevel();
+    if (this.levelConfig.isEndlessMode || this.levelConfig.isBossLevel || this.hasFinished) return;
+
+    if (this.score >= this.currentTargetScore) {
+      this.advanceToNextStage();
     }
   }
 
-  private advanceToNextLevel() {
-    const completedLevel = this.levelConfig.levelNumber;
-    const nextLevelNum = completedLevel + 1;
-    const nextConfig = generateLevelConfig(nextLevelNum);
+  private advanceToNextStage() {
+    if (this.hasFinished) return;
 
-    // Yıldız ve Pul Ödülü Hesabı
-    let stars = 1;
-    if (this.score >= this.currentTargetScore * 1.5) stars = 3;
-    else if (this.score >= this.currentTargetScore * 1.2) stars = 2;
+    const completedStage = this.levelConfig.levelNumber;
+    const preservedGrowth = {
+      tier: this.player.tier,
+      xp: this.player.xp,
+      targetXP: this.player.targetXP,
+      size: this.player.size,
+      largestSize: this.largestPlayerSize,
+    };
+    const nextStage = completedStage >= 120 ? 999 : completedStage + 1;
+    const nextConfig = generateLevelConfig(nextStage);
+    const zoneChanged = nextConfig.zoneId !== this.levelConfig.zoneId;
+    let pulReward = 20 + completedStage * 3 + (this.levelConfig.isBossLevel ? 500 : 0);
 
-    let pulReward = getPulReward(this.score, stars);
     if (this.activeAbilities.has('lucky_scale')) pulReward = Math.round(pulReward * 1.25);
     const pulUpgrade = this.playerStats.upgrades['pul_gain'] || 0;
     pulReward = Math.round(pulReward * (1 + pulUpgrade * 0.05));
-    if (this.playerStats.selectedCharacterId === 'iso') {
-      pulReward = Math.round(pulReward * 1.1);
-    }
+    if (this.playerStats.selectedCharacterId === 'iso') pulReward = Math.round(pulReward * 1.1);
 
-    soundManager.playVictory();
-    triggerHaptic('heavy', this.playerStats.hapticsEnabled);
+    soundManager.playTierUp();
+    triggerHaptic('medium', this.playerStats.hapticsEnabled);
 
-    // Ekran ortasında büyük kutlama yazıları
-    this.spawnFloatingText(this.player.x, this.player.y - 75, `🎉 BÖLÜM ${completedLevel} TAMAMLANDI!`, '#f59e0b');
-    this.spawnFloatingText(this.player.x, this.player.y - 45, `+${pulReward} Pul Ödülü! 🌟`, '#38bdf8');
-    this.spawnFloatingText(this.player.x, this.player.y - 15, `🌊 BÖLÜM ${nextLevelNum} BAŞLADI!`, '#22c55e');
-
-    // Kesintisiz sonraki bölüme geçiş: Skor, Tier, Can ve Yetenekler Korunur!
     this.levelConfig = nextConfig;
+    this.stageStartScore = this.score;
     this.currentTargetScore = this.score + nextConfig.targetScore;
     this.trashCollected = 0;
-    this.timeLeft = Math.max(75, this.timeLeft + 60);
+    this.schoolTimer = 3;
 
-    // Yeni seviyeye uygun avlar ve tehlikeler doğur
+    // Yeni etap yüklenirken oyuncunun boyu, skoru, canları, konumu ve tüm
+    // koşu yetenekleri korunur; yalnız ekosistem yeni zorluk bandına geçer.
+    this.npcs = [];
+    this.hazards = [];
+    this.eelNests = [];
+    this.boss = null;
     this.populateInitialNPCs();
 
-    // Arka planda kazanılan ödülleri ve görev kayıtlarını güncelle
-    if (this.events.onLevelAdvance) {
-      this.events.onLevelAdvance({
-        levelNumber: completedLevel,
-        pulEarned: pulReward,
-        stars,
-        trashCount: this.trashCollected,
-        fishEaten: this.fishEatenCount,
-      });
-    }
-  }
+    // Etap yükleme kodu oyuncu büyümesine hiçbir koşulda dokunamaz.
+    this.player.tier = preservedGrowth.tier;
+    this.player.xp = preservedGrowth.xp;
+    this.player.targetXP = preservedGrowth.targetXP;
+    this.largestPlayerSize = preserveLargestSize(
+      preservedGrowth.largestSize,
+      preservedGrowth.size
+    );
+    this.player.size = this.largestPlayerSize;
 
-  private handleVictory() {
-    this.stop();
-    soundManager.playVictory();
-
-    // Yıldız hesabı (GDD Bölüm 8)
-    let stars = 1;
-    if (this.score >= this.levelConfig.targetScore * 1.6) stars = 3;
-    else if (this.score >= this.levelConfig.targetScore * 1.3) stars = 2;
-
-    let pulReward = getPulReward(this.score, stars);
-    if (this.activeAbilities.has('lucky_scale')) pulReward = Math.round(pulReward * 1.25);
-    const pulUpgrade = this.playerStats.upgrades['pul_gain'] || 0;
-    pulReward = Math.round(pulReward * (1 + pulUpgrade * 0.05));
-    if (this.playerStats.selectedCharacterId === 'iso') {
-      pulReward = Math.round(pulReward * 1.1);
+    if (zoneChanged) {
+      soundManager.stopAmbientMusic();
+      soundManager.startAmbientMusic(nextConfig.zoneId);
     }
 
-    this.events.onLevelComplete({
+    const zone = ZONES.find((item) => item.id === nextConfig.zoneId);
+    this.spawnFloatingText(
+      this.player.x,
+      this.player.y - 65,
+      nextStage === 999
+        ? '🌊 APEKS OKYANUSU — ARTIK SINIR YOK!'
+        : `ETAP ${nextStage} • ${zone?.name || 'Açık Deniz'}`,
+      '#22d3ee'
+    );
+
+    this.events.onStageAdvance?.({
+      completedStage,
+      nextStage,
       score: this.score,
-      stars,
       pulEarned: pulReward,
-      pearlEarned: this.levelConfig.isBossLevel ? 3 : 0,
-      trashCount: this.trashCollected,
-      fishEaten: this.fishEatenCount,
-      timeRemaining: Math.ceil(this.timeLeft),
-      isDamageless: !this.wasDamaged,
+      zoneChanged,
     });
   }
 
@@ -1532,36 +2011,74 @@ export class GameEngine {
   }
 
   private handlePlayerDeath(reason: string) {
-    if (this.playerStats.consumables['second_chance'] > 0) {
-      this.playerStats.consumables['second_chance']--;
-      this.player.invincibleTimer = 3.0;
-      this.spawnFloatingText(this.player.x, this.player.y, '2. Şans Kullanıldı! ❤️', '#ef4444');
+    if (this.hasFinished || this.isRespawning || this.player.invincibleTimer > 0) return;
+
+    this.wasDamaged = true;
+    this.livesRemaining = Math.max(0, this.livesRemaining - 1);
+    this.cameraShake = 0.55;
+    this.cameraShakeIntensity = 13;
+    soundManager.playHurt();
+    triggerHaptic('heavy', this.playerStats.hapticsEnabled);
+
+    if (this.livesRemaining > 0) {
+      // İlk iki ölümde konum, boy, etap, skor ve yetenekler aynen korunur.
+      // Yalnız doğma noktasının çevresi adil bir güvenli alan için temizlenir.
+      this.isRespawning = true;
+      this.respawnTimer = 2.2;
+      this.player.invincibleTimer = 5.2;
+      this.player.vx = 0;
+      this.player.vy = 0;
+      this.comboChain = 0;
+      this.frenzyMeter = Math.max(0, this.frenzyMeter - 45);
+
+      this.npcs = this.npcs.filter(
+        (npc) =>
+          !this.isDangerous(npc) ||
+          Math.hypot(this.player.x - npc.x, this.player.y - npc.y) > 300
+      );
+      this.hazards = this.hazards.filter(
+        (hazard) => Math.hypot(this.player.x - hazard.x, this.player.y - hazard.y) > 240
+      );
+      for (const nest of this.eelNests) {
+        nest.state = 'hidden';
+        nest.cooldownTimer = 4;
+        nest.strikeProgress = 0;
+      }
+      if (this.boss) {
+        this.boss.x = Math.max(120, Math.min(this.WORLD_WIDTH - 120, this.player.x + 380));
+        this.boss.y = Math.max(120, Math.min(this.WORLD_HEIGHT - 120, this.player.y - 300));
+        this.boss.state = 'recover';
+        this.boss.attackTimer = 0;
+      }
+
+      this.spawnFloatingText(
+        this.player.x,
+        this.player.y - 45,
+        `${this.livesRemaining} CAN KALDI • AYNI YERDEN DEVAM`,
+        '#fb7185'
+      );
       return;
     }
 
-    this.stop();
-    soundManager.playHurt();
-    const pulEarned = this.calculateDeathPulReward();
-    this.events.onGameOver(
-      reason,
-      this.score,
-      pulEarned,
-      this.fishEatenCount,
-      this.trashCollected
-    );
+    this.finishRun(reason);
   }
 
-  private handleTimeOut() {
+  private finishRun(reason: string) {
+    if (this.hasFinished) return;
+    this.hasFinished = true;
     this.stop();
-    soundManager.playHurt();
-    const pulEarned = this.calculateDeathPulReward();
-    this.events.onGameOver(
-      'Süre Doldu! Hedefe zamanında ulaşamadın.',
-      this.score,
-      pulEarned,
-      this.fishEatenCount,
-      this.trashCollected
-    );
+    this.events.onRunOver({
+      reason,
+      score: this.score,
+      pulEarned: this.calculateDeathPulReward(),
+      pearlEarned: this.pearlsCollected,
+      fishEaten: this.fishEatenCount,
+      trashCount: this.trashCollectedRun,
+      maxCombo: this.maxComboChain,
+      maxTierReached: this.maxTierReached,
+      stageReached: this.levelConfig.levelNumber,
+      elapsedTimeSec: Math.round(this.elapsedTime),
+    });
   }
 
   // Parçacıklar ve Efektler
@@ -1634,8 +2151,22 @@ export class GameEngine {
   }
 
   private updateParticles(dt: number) {
-    // Arka Plan Su Baloncuk Üretimi
-    if (Math.random() < 0.25) {
+    const viewportScale =
+      (this.canvas.width * this.canvas.height) /
+      (GAME_CONSTANTS.CANVAS_WIDTH * GAME_CONSTANTS.CANVAS_HEIGHT);
+    const particleBudget = Math.round(
+      Math.min(420, 180 + Math.floor(viewportScale * 45)) *
+        this.adaptiveQuality
+    );
+    if (this.particles.length > particleBudget) {
+      this.particles.splice(0, this.particles.length - particleBudget);
+    }
+    if (this.floatingTexts.length > 36) {
+      this.floatingTexts.splice(0, this.floatingTexts.length - 36);
+    }
+
+    // Üretim kare hızından bağımsızdır; 120 Hz telefonda iki kat parçacık oluşmaz.
+    if (Math.random() < dt * 4.5 * this.adaptiveQuality) {
       this.particles.push({
         x: this.cameraX + Math.random() * this.canvas.width,
         y: this.cameraY + this.canvas.height + 10,
@@ -1699,9 +2230,13 @@ export class GameEngine {
     // 1. Ekran Ölçeğinde Su Altı Arka Planı
     this.renderBackground(ctx, w, h);
 
-    // 2. Dünya Nesneleri için Kamera Dönüşümü
+    // 2. Dünya Nesneleri için Kamera Dönüşümü ve kısa fiziksel geri bildirim
     ctx.save();
-    ctx.translate(-this.cameraX, -this.cameraY);
+    const shakeX =
+      this.cameraShake > 0 ? (Math.random() - 0.5) * this.cameraShakeIntensity * 2 : 0;
+    const shakeY =
+      this.cameraShake > 0 ? (Math.random() - 0.5) * this.cameraShakeIntensity * 2 : 0;
+    ctx.translate(-this.cameraX + shakeX, -this.cameraY + shakeY);
 
     // Dünya zemin kum tepeleri ve resifler
     this.renderWorldTerrain(ctx);
@@ -1734,6 +2269,11 @@ export class GameEngine {
       this.renderDarkZoneMask(ctx, w, h);
     }
 
+    this.renderAtmosphericOverlay(ctx, w, h);
+
+    // Ekran dışından yaklaşan büyük avcılar sürpriz ölüm yaratmasın.
+    this.renderDangerWarnings(ctx, w, h);
+
     // Dünya Haritası Derinlik Radar Göstergesi
     this.renderWorldRadar(ctx, w, h);
 
@@ -1745,26 +2285,12 @@ export class GameEngine {
   }
 
   private renderBackground(ctx: CanvasRenderingContext2D, w: number, h: number) {
-    // Derinliğe göre renk tonlaması (Yüzey açık turkuaz, derinlere indikçe koyu lacivert ve siyah)
     const depthRatio = Math.max(0, Math.min(1, (this.cameraY + h / 2) / this.WORLD_HEIGHT));
+    const zone = ZONES.find((item) => item.id === this.levelConfig.zoneId) || ZONES[0];
     const grad = ctx.createLinearGradient(0, 0, 0, h);
-
-    if (depthRatio < 0.35) {
-      // Yüzey Suları (Aydınlık Turkuaz)
-      grad.addColorStop(0, '#0284c7');
-      grad.addColorStop(0.5, '#0369a1');
-      grad.addColorStop(1, '#075985');
-    } else if (depthRatio < 0.7) {
-      // Orta Derinlik (Derin Mavi & Lacivert)
-      grad.addColorStop(0, '#0369a1');
-      grad.addColorStop(0.5, '#0f172a');
-      grad.addColorStop(1, '#020617');
-    } else {
-      // Derin Çukur / Karartı Suları (Gizemli & Koyu)
-      grad.addColorStop(0, '#090d16');
-      grad.addColorStop(0.5, '#040711');
-      grad.addColorStop(1, '#010309');
-    }
+    grad.addColorStop(0, zone.bgGradient[2]);
+    grad.addColorStop(0.5, zone.bgGradient[1]);
+    grad.addColorStop(1, zone.bgGradient[0]);
 
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
@@ -1886,6 +2412,100 @@ export class GameEngine {
     }
   }
 
+  private renderAtmosphericOverlay(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number
+  ) {
+    const now = performance.now() * 0.00045;
+    ctx.save();
+
+    // Yüzey kırınımlarının yavaş hareket eden, keskin olmayan ışık izleri.
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = this.levelConfig.isDarkZone ? 0.025 : 0.075;
+    ctx.strokeStyle = '#bae6fd';
+    ctx.lineWidth = Math.max(1, w / 520);
+    const causticRows = this.adaptiveQuality < 0.7 ? 2 : 5;
+    for (let row = 0; row < causticRows; row += 1) {
+      const baseY = h * (0.08 + row * 0.08);
+      ctx.beginPath();
+      for (let x = -30; x <= w + 30; x += 22) {
+        const y =
+          baseY +
+          Math.sin(x * 0.025 + now * 5 + row) * 8 +
+          Math.sin(x * 0.011 - now * 3) * 5;
+        if (x === -30) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    const vignette = ctx.createRadialGradient(
+      w / 2,
+      h * 0.46,
+      Math.min(w, h) * 0.18,
+      w / 2,
+      h * 0.5,
+      Math.max(w, h) * 0.72
+    );
+    vignette.addColorStop(0, 'rgba(2, 6, 23, 0)');
+    vignette.addColorStop(0.68, 'rgba(2, 6, 23, 0.06)');
+    vignette.addColorStop(1, 'rgba(2, 6, 23, 0.44)');
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, w, h);
+
+    // Derinlik hissi için alt bölgede çok hafif soğuk sis.
+    const depthHaze = ctx.createLinearGradient(0, h * 0.58, 0, h);
+    depthHaze.addColorStop(0, 'rgba(15, 23, 42, 0)');
+    depthHaze.addColorStop(1, 'rgba(2, 6, 23, 0.24)');
+    ctx.fillStyle = depthHaze;
+    ctx.fillRect(0, h * 0.58, w, h * 0.42);
+    ctx.restore();
+  }
+
+  private renderDangerWarnings(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    const warnings = this.npcs
+      .filter((npc) => {
+        if (!this.isDangerous(npc) || npc.isTrash || npc.isPearl) return false;
+        const screenX = npc.x - this.cameraX;
+        const screenY = npc.y - this.cameraY;
+        const isOutside = screenX < 0 || screenX > w || screenY < 0 || screenY > h;
+        const distance = Math.hypot(this.player.x - npc.x, this.player.y - npc.y);
+        return isOutside && distance < 520;
+      })
+      .sort(
+        (a, b) =>
+          Math.hypot(this.player.x - a.x, this.player.y - a.y) -
+          Math.hypot(this.player.x - b.x, this.player.y - b.y)
+      )
+      .slice(0, 3);
+
+    for (const npc of warnings) {
+      const screenX = npc.x - this.cameraX;
+      const screenY = npc.y - this.cameraY;
+      const markerX = Math.max(22, Math.min(w - 22, screenX));
+      const markerY = Math.max(105, Math.min(h - 90, screenY));
+
+      ctx.save();
+      ctx.translate(markerX, markerY);
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.9)';
+      ctx.strokeStyle = '#fca5a5';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('!', 0, 1);
+      ctx.restore();
+    }
+  }
+
   private renderWorldRadar(ctx: CanvasRenderingContext2D, w: number, h: number) {
     // Ekranın alt tarafında küçük şeffaf derinlik radarı
     const radarW = 50;
@@ -1916,8 +2536,13 @@ export class GameEngine {
 
   private renderPlayer(ctx: CanvasRenderingContext2D) {
     const p = this.player;
+    const character =
+      CHARACTERS.find((item) => item.id === this.playerStats.selectedCharacterId) || CHARACTERS[0];
     ctx.save();
     ctx.translate(p.x, p.y);
+    if (p.invincibleTimer > 0 && Math.floor(performance.now() / 100) % 2 === 0) {
+      ctx.globalAlpha = 0.45;
+    }
     ctx.scale(p.facing, 1);
 
     // Süper Avcılık Altın Halesi
@@ -1953,49 +2578,206 @@ export class GameEngine {
       }
     }
 
-    // Karakter gövdesi (Özgün el çizimi balık stili)
-    const tailWiggle = Math.sin(p.swimPhase) * 6;
-    const bodyLength = p.size * 1.3;
-    const bodyHeight = p.size * 0.75;
+    // Her açılabilir karakter kendine özgü gövde oranı, yüzgeç ve desenle
+    // çizilir; yalnız renk değiştiren tek bir model kullanılmaz.
+    const modelByCharacter: Record<
+      string,
+      { length: number; height: number; tail: number; dorsal: number; predator?: boolean }
+    > = {
+      halil: { length: 1.45, height: 0.58, tail: 0.72, dorsal: 0.42 },
+      iso: { length: 1.38, height: 0.7, tail: 0.68, dorsal: 0.36 },
+      cetin: { length: 1.68, height: 0.62, tail: 0.82, dorsal: 0.54, predator: true },
+      capkin: { length: 1.14, height: 0.98, tail: 0.6, dorsal: 0.48 },
+      levo: { length: 1.55, height: 0.72, tail: 0.76, dorsal: 0.52, predator: true },
+      lufer: { length: 1.62, height: 0.66, tail: 0.82, dorsal: 0.58, predator: true },
+      asli: { length: 1.78, height: 0.56, tail: 0.86, dorsal: 0.4, predator: true },
+      orhan: { length: 1.7, height: 0.84, tail: 0.9, dorsal: 0.55, predator: true },
+    };
+    const model = modelByCharacter[character.id] || modelByCharacter.halil;
+    const tailWiggle = Math.sin(p.swimPhase) * Math.max(4, p.size * 0.16);
+    const bodyLength = p.size * model.length;
+    const bodyHeight = p.size * model.height;
+    const bodyFront = bodyLength * 0.5;
+    const bodyBack = -bodyLength * 0.48;
 
-    // Kuyruk
-    ctx.fillStyle = '#0284c7';
+    // Kuyruk ve kuyruk sapı
+    const tailGradient = ctx.createLinearGradient(bodyBack, 0, bodyBack - p.size, 0);
+    tailGradient.addColorStop(0, character.primaryColor);
+    tailGradient.addColorStop(1, character.secondaryColor);
+    ctx.fillStyle = tailGradient;
     ctx.beginPath();
-    ctx.moveTo(-bodyLength * 0.4, 0);
-    ctx.lineTo(-bodyLength * 0.9, -bodyHeight * 0.6 + tailWiggle);
-    ctx.lineTo(-bodyLength * 0.7, 0);
-    ctx.lineTo(-bodyLength * 0.9, bodyHeight * 0.6 + tailWiggle);
+    ctx.moveTo(bodyBack * 0.88, 0);
+    ctx.lineTo(bodyBack - p.size * model.tail, -bodyHeight * 0.62 + tailWiggle);
+    ctx.lineTo(bodyBack - p.size * model.tail * 0.72, 0);
+    ctx.lineTo(bodyBack - p.size * model.tail, bodyHeight * 0.62 + tailWiggle);
     ctx.closePath();
     ctx.fill();
 
-    // Üst ve Alt Yüzgeçler
-    ctx.fillStyle = '#38bdf8';
+    // Sırt ve karın yüzgeçleri
+    ctx.fillStyle = character.secondaryColor;
     ctx.beginPath();
-    ctx.moveTo(0, -bodyHeight * 0.4);
-    ctx.lineTo(-bodyLength * 0.3, -bodyHeight * 0.9);
-    ctx.lineTo(-bodyLength * 0.1, -bodyHeight * 0.4);
+    ctx.moveTo(-bodyLength * 0.18, -bodyHeight * 0.42);
+    ctx.quadraticCurveTo(
+      -bodyLength * 0.03,
+      -bodyHeight * (0.72 + model.dorsal),
+      bodyLength * 0.18,
+      -bodyHeight * 0.38
+    );
+    ctx.closePath();
     ctx.fill();
 
-    // Ana Gövde
-    ctx.fillStyle = p.isDashing ? '#f59e0b' : '#0ea5e9';
     ctx.beginPath();
-    ctx.ellipse(0, 0, bodyLength * 0.5, bodyHeight * 0.5, 0, 0, Math.PI * 2);
+    ctx.moveTo(-bodyLength * 0.08, bodyHeight * 0.36);
+    ctx.quadraticCurveTo(bodyLength * 0.02, bodyHeight * 0.75, bodyLength * 0.2, bodyHeight * 0.3);
+    ctx.closePath();
     ctx.fill();
 
-    // Kontur & Vurgu
-    ctx.strokeStyle = '#0369a1';
-    ctx.lineWidth = 2;
+    // Katmanlı gövde gradyanı
+    const bodyGradient = ctx.createLinearGradient(0, -bodyHeight * 0.5, 0, bodyHeight * 0.5);
+    bodyGradient.addColorStop(0, p.isDashing ? '#fbbf24' : character.secondaryColor);
+    bodyGradient.addColorStop(0.42, p.isDashing ? '#f59e0b' : character.primaryColor);
+    bodyGradient.addColorStop(1, character.secondaryColor);
+    ctx.fillStyle = bodyGradient;
+    ctx.beginPath();
+    if (model.predator) {
+      ctx.moveTo(bodyFront * 1.06, 0);
+      ctx.bezierCurveTo(
+        bodyLength * 0.25,
+        -bodyHeight * 0.62,
+        -bodyLength * 0.28,
+        -bodyHeight * 0.56,
+        bodyBack,
+        0
+      );
+      ctx.bezierCurveTo(
+        -bodyLength * 0.28,
+        bodyHeight * 0.56,
+        bodyLength * 0.25,
+        bodyHeight * 0.62,
+        bodyFront * 1.06,
+        0
+      );
+    } else {
+      ctx.ellipse(0, 0, bodyLength * 0.5, bodyHeight * 0.5, 0, 0, Math.PI * 2);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = character.secondaryColor;
+    ctx.lineWidth = Math.max(1.5, p.size * 0.055);
     ctx.stroke();
 
-    // Göz & İfade
-    ctx.fillStyle = '#ffffff';
+    // Tür desenleri
+    ctx.save();
+    ctx.globalAlpha = 0.38;
+    if (character.id === 'iso' || character.id === 'lufer') {
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = Math.max(1, p.size * 0.07);
+      for (let stripe = -1; stripe <= 1; stripe++) {
+        const stripeX = stripe * bodyLength * 0.14;
+        ctx.beginPath();
+        ctx.moveTo(stripeX, -bodyHeight * 0.4);
+        ctx.lineTo(stripeX - bodyLength * 0.06, bodyHeight * 0.4);
+        ctx.stroke();
+      }
+    } else if (character.id === 'capkin') {
+      ctx.fillStyle = '#fef3c7';
+      for (let spot = 0; spot < 6; spot++) {
+        const spotX = -bodyLength * 0.23 + (spot % 3) * bodyLength * 0.22;
+        const spotY = spot < 3 ? -bodyHeight * 0.18 : bodyHeight * 0.2;
+        ctx.beginPath();
+        ctx.arc(spotX, spotY, p.size * 0.055, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (character.id === 'orhan') {
+      ctx.strokeStyle = '#c7d2fe';
+      ctx.lineWidth = Math.max(1, p.size * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(bodyBack * 0.6, 0);
+      ctx.lineTo(bodyFront * 0.72, 0);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1, p.size * 0.035);
+      ctx.beginPath();
+      ctx.moveTo(bodyBack * 0.65, -bodyHeight * 0.12);
+      ctx.quadraticCurveTo(0, -bodyHeight * 0.3, bodyFront * 0.78, -bodyHeight * 0.08);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Solungaç ve göğüs yüzgeci
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.48)';
+    ctx.lineWidth = Math.max(1, p.size * 0.04);
     ctx.beginPath();
-    ctx.arc(bodyLength * 0.25, -bodyHeight * 0.15, p.size * 0.16, 0, Math.PI * 2);
+    ctx.arc(bodyLength * 0.2, 0, bodyHeight * 0.23, -Math.PI / 2, Math.PI / 2);
+    ctx.stroke();
+    ctx.fillStyle = character.secondaryColor;
+    ctx.beginPath();
+    ctx.moveTo(bodyLength * 0.05, bodyHeight * 0.1);
+    ctx.lineTo(-bodyLength * 0.12, bodyHeight * 0.5);
+    ctx.lineTo(bodyLength * 0.22, bodyHeight * 0.24);
+    ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = '#0f172a';
+    // Isırma sırasında çene gerçekten açılır ve kapanır.
+    const jawOpen = p.biteStrength * bodyHeight * 0.52;
+    if (jawOpen > 0.5) {
+      ctx.fillStyle = '#3f0d16';
+      ctx.beginPath();
+      ctx.moveTo(bodyFront * 0.76, -jawOpen);
+      ctx.lineTo(bodyFront * 1.22, 0);
+      ctx.lineTo(bodyFront * 0.76, jawOpen);
+      ctx.quadraticCurveTo(bodyFront * 0.9, 0, bodyFront * 0.76, -jawOpen);
+      ctx.fill();
+
+      if (model.predator || character.id === 'cetin') {
+        ctx.fillStyle = '#fff7ed';
+        for (let tooth = -1; tooth <= 1; tooth++) {
+          const toothY = tooth * jawOpen * 0.55;
+          ctx.beginPath();
+          ctx.moveTo(bodyFront * 0.82, toothY - p.size * 0.055);
+          ctx.lineTo(bodyFront * 0.98, toothY);
+          ctx.lineTo(bodyFront * 0.82, toothY + p.size * 0.055);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    } else {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.lineWidth = Math.max(1, p.size * 0.035);
+      ctx.beginPath();
+      ctx.moveTo(bodyFront * 0.78, bodyHeight * 0.04);
+      ctx.quadraticCurveTo(
+        bodyFront * 0.95,
+        bodyHeight * 0.1,
+        bodyFront * 1.05,
+        0
+      );
+      ctx.stroke();
+      if (model.predator) {
+        ctx.fillStyle = '#fff7ed';
+        ctx.beginPath();
+        ctx.moveTo(bodyFront * 0.88, bodyHeight * 0.04);
+        ctx.lineTo(bodyFront * 0.94, bodyHeight * 0.15);
+        ctx.lineTo(bodyFront, bodyHeight * 0.03);
+        ctx.fill();
+      }
+    }
+
+    // Göz, ışık yansıması ve karakter ifadesi
+    const eyeX = bodyLength * 0.29;
+    const eyeY = -bodyHeight * 0.17;
+    ctx.fillStyle = '#f8fafc';
     ctx.beginPath();
-    ctx.arc(bodyLength * 0.28, -bodyHeight * 0.15, p.size * 0.08, 0, Math.PI * 2);
+    ctx.arc(eyeX, eyeY, p.size * 0.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#020617';
+    ctx.beginPath();
+    ctx.arc(eyeX + p.size * 0.045, eyeY, p.size * 0.075, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(eyeX + p.size * 0.07, eyeY - p.size * 0.035, p.size * 0.025, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
@@ -2003,6 +2785,15 @@ export class GameEngine {
 
   private renderNPCs(ctx: CanvasRenderingContext2D) {
     this.npcs.forEach((npc) => {
+      const margin = npc.size * 1.6 + 30;
+      if (
+        npc.x < this.cameraX - margin ||
+        npc.x > this.cameraX + this.canvas.width + margin ||
+        npc.y < this.cameraY - margin ||
+        npc.y > this.cameraY + this.canvas.height + margin
+      ) {
+        return;
+      }
       ctx.save();
       ctx.translate(npc.x, npc.y);
       ctx.scale(npc.facing, 1);
@@ -2024,61 +2815,145 @@ export class GameEngine {
         ctx.arc(0, -2, 5, 0, Math.PI * 2);
         ctx.fill();
       } else {
-        // Balık Gövdesi
-        const wiggle = Math.sin(npc.swimPhase) * 4;
+        // Türlere göre farklı siluet: uzun balıklar çevik, yassılar yüksek,
+        // avcılar sivri burunlu, yuvarlak türler daha hacimlidir.
+        const wiggle = Math.sin(npc.swimPhase) * Math.max(2, npc.size * 0.08);
+        const lengthFactor =
+          npc.bodyType === 'long' || npc.bodyType === 'slender'
+            ? 0.78
+            : npc.bodyType === 'predator'
+              ? 0.7
+              : 0.58;
+        const heightFactor =
+          npc.bodyType === 'flat'
+            ? 0.5
+            : npc.bodyType === 'round'
+              ? 0.46
+              : npc.bodyType === 'long' || npc.bodyType === 'slender'
+                ? 0.28
+                : 0.36;
+
+        // Yüzlerce balıkta her kare gradient üretmek mobil GPU'yu zorluyordu.
+        // Düz ana renk + yarı saydam sırt ışığı aynı hacim hissini çok daha
+        // düşük maliyetle verir.
         ctx.fillStyle = npc.color;
         ctx.beginPath();
-        ctx.ellipse(0, 0, npc.size * 0.6, npc.size * 0.35, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, npc.size * lengthFactor, npc.size * heightFactor, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.save();
+        ctx.globalAlpha = 0.24;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(
+          -npc.size * 0.05,
+          -npc.size * heightFactor * 0.28,
+          npc.size * lengthFactor * 0.72,
+          npc.size * heightFactor * 0.22,
+          0,
+          Math.PI,
+          Math.PI * 2
+        );
+        ctx.fill();
+        ctx.restore();
+        ctx.strokeStyle = npc.accentColor;
+        ctx.lineWidth = Math.max(1, npc.size * 0.035);
+        ctx.stroke();
+
+        // Sırt yüzgeci
+        if (npc.bodyType !== 'round') {
+          ctx.fillStyle = npc.accentColor;
+          ctx.beginPath();
+          ctx.moveTo(-npc.size * 0.15, -npc.size * heightFactor * 0.8);
+          ctx.lineTo(npc.size * 0.08, -npc.size * (heightFactor + 0.28));
+          ctx.lineTo(npc.size * 0.25, -npc.size * heightFactor * 0.75);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Solungaç, yan çizgi ve göğüs yüzgeci balığın hacmini okunur kılar.
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.42)';
+        ctx.lineWidth = Math.max(1, npc.size * 0.028);
+        ctx.beginPath();
+        ctx.arc(
+          npc.size * lengthFactor * 0.36,
+          0,
+          npc.size * heightFactor * 0.52,
+          -Math.PI / 2,
+          Math.PI / 2
+        );
+        ctx.stroke();
+        ctx.globalAlpha = 0.35;
+        ctx.beginPath();
+        ctx.moveTo(-npc.size * lengthFactor * 0.55, 0);
+        ctx.quadraticCurveTo(0, npc.size * 0.07, npc.size * lengthFactor * 0.52, 0);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = npc.accentColor;
+        ctx.beginPath();
+        ctx.moveTo(npc.size * 0.05, npc.size * 0.08);
+        ctx.lineTo(-npc.size * 0.16, npc.size * (heightFactor + 0.18));
+        ctx.lineTo(npc.size * 0.24, npc.size * 0.18);
+        ctx.closePath();
         ctx.fill();
 
         // Kuyruk
         ctx.fillStyle = npc.accentColor;
         ctx.beginPath();
-        ctx.moveTo(-npc.size * 0.5, 0);
-        ctx.lineTo(-npc.size * 0.9, -npc.size * 0.4 + wiggle);
-        ctx.lineTo(-npc.size * 0.9, npc.size * 0.4 + wiggle);
+        ctx.moveTo(-npc.size * lengthFactor * 0.8, 0);
+        ctx.lineTo(-npc.size * (lengthFactor + 0.35), -npc.size * 0.4 + wiggle);
+        ctx.lineTo(-npc.size * (lengthFactor + 0.35), npc.size * 0.4 + wiggle);
         ctx.closePath();
         ctx.fill();
 
         // Göz
+        const eyeX = npc.size * lengthFactor * 0.55;
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
-        ctx.arc(npc.size * 0.3, -npc.size * 0.1, npc.size * 0.1, 0, Math.PI * 2);
+        ctx.arc(eyeX, -npc.size * heightFactor * 0.35, npc.size * 0.1, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#0f172a';
         ctx.beginPath();
-        ctx.arc(npc.size * 0.33, -npc.size * 0.1, npc.size * 0.05, 0, Math.PI * 2);
+        ctx.arc(eyeX + npc.size * 0.03, -npc.size * heightFactor * 0.35, npc.size * 0.05, 0, Math.PI * 2);
         ctx.fill();
 
         // Açık Ağız Çizimi (Büyük Avcının Oyuncuyu Yemek İçin Ağzını Açması)
         if (npc.isOpeningMouth) {
-          ctx.fillStyle = '#dc2626'; // Kırmızı ağız içi
+          const mouthBase = npc.size * lengthFactor * 0.68;
+          const mouthTip = npc.size * (lengthFactor + 0.22);
+          const mouthOpen = npc.size * Math.max(0.16, heightFactor * 0.65);
+          ctx.fillStyle = '#7f1d1d';
           ctx.beginPath();
-          ctx.moveTo(npc.size * 0.35, -npc.size * 0.12);
-          ctx.lineTo(npc.size * 0.65, -npc.size * 0.28);
-          ctx.lineTo(npc.size * 0.65, npc.size * 0.28);
-          ctx.lineTo(npc.size * 0.35, npc.size * 0.12);
+          ctx.moveTo(mouthBase, -mouthOpen * 0.58);
+          ctx.lineTo(mouthTip, -mouthOpen);
+          ctx.lineTo(mouthTip, mouthOpen);
+          ctx.lineTo(mouthBase, mouthOpen * 0.58);
           ctx.closePath();
           ctx.fill();
 
           // Keskin Dişler
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.moveTo(npc.size * 0.45, -npc.size * 0.2);
-          ctx.lineTo(npc.size * 0.52, -npc.size * 0.06);
-          ctx.lineTo(npc.size * 0.58, -npc.size * 0.2);
-          ctx.moveTo(npc.size * 0.45, npc.size * 0.2);
-          ctx.lineTo(npc.size * 0.52, npc.size * 0.06);
-          ctx.lineTo(npc.size * 0.58, npc.size * 0.2);
-          ctx.fill();
+          ctx.fillStyle = '#fff7ed';
+          for (let tooth = -1; tooth <= 1; tooth++) {
+            const toothX = mouthBase + (tooth + 1) * ((mouthTip - mouthBase) / 3.2);
+            ctx.beginPath();
+            ctx.moveTo(toothX, -mouthOpen * 0.74);
+            ctx.lineTo(toothX + npc.size * 0.08, -mouthOpen * 0.28);
+            ctx.lineTo(toothX + npc.size * 0.14, -mouthOpen * 0.74);
+            ctx.moveTo(toothX, mouthOpen * 0.74);
+            ctx.lineTo(toothX + npc.size * 0.08, mouthOpen * 0.28);
+            ctx.lineTo(toothX + npc.size * 0.14, mouthOpen * 0.74);
+            ctx.fill();
+          }
         }
 
-        // Tier Rozeti (Tehlikeliler için kırmızı uyarı halkası)
-        if (npc.tier > this.player.tier) {
-          ctx.strokeStyle = '#ef4444';
-          ctx.lineWidth = 1.5;
+        // Okunabilir besin zinciri: tehditte kırmızı, yenilebilir avda çok
+        // hafif yeşil parıltı. Nötr boy bandında halka gösterilmez.
+        if (this.isDangerous(npc) || this.canEat(npc)) {
+          ctx.strokeStyle = this.isDangerous(npc)
+            ? 'rgba(239, 68, 68, 0.8)'
+            : 'rgba(52, 211, 153, 0.28)';
+          ctx.lineWidth = this.isDangerous(npc) ? 2 : 1;
           ctx.beginPath();
-          ctx.arc(0, 0, npc.size * 0.7, 0, Math.PI * 2);
+          ctx.arc(0, 0, npc.size * (lengthFactor + 0.12), 0, Math.PI * 2);
           ctx.stroke();
         }
       }
@@ -2089,6 +2964,15 @@ export class GameEngine {
 
   private renderHazards(ctx: CanvasRenderingContext2D) {
     this.hazards.forEach((h) => {
+      const margin = h.size + 40;
+      if (
+        h.x < this.cameraX - margin ||
+        h.x > this.cameraX + this.canvas.width + margin ||
+        h.y < this.cameraY - margin ||
+        h.y > this.cameraY + this.canvas.height + margin
+      ) {
+        return;
+      }
       ctx.save();
       ctx.translate(h.x, h.y);
 
@@ -2131,40 +3015,35 @@ export class GameEngine {
   }
 
   private renderDarkZoneMask(ctx: CanvasRenderingContext2D, w: number, h: number) {
-    ctx.save();
-    const maskCanvas = document.createElement('canvas');
-    maskCanvas.width = w;
-    maskCanvas.height = h;
-    const mctx = maskCanvas.getContext('2d')!;
-
-    mctx.fillStyle = 'rgba(5, 5, 15, 0.94)';
-    mctx.fillRect(0, 0, w, h);
-
-    mctx.globalCompositeOperation = 'destination-out';
     const playerScreenX = this.player.x - this.cameraX;
     const playerScreenY = this.player.y - this.cameraY;
-
-    const grad = mctx.createRadialGradient(
+    ctx.save();
+    const darkness = ctx.createRadialGradient(
       playerScreenX,
       playerScreenY,
-      20,
+      Math.max(20, this.lightRadius * 0.18),
       playerScreenX,
       playerScreenY,
       this.lightRadius
     );
-    grad.addColorStop(0, 'rgba(0,0,0,1)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    mctx.fillStyle = grad;
-    mctx.beginPath();
-    mctx.arc(playerScreenX, playerScreenY, this.lightRadius, 0, Math.PI * 2);
-    mctx.fill();
-
-    ctx.drawImage(maskCanvas, 0, 0);
+    darkness.addColorStop(0, 'rgba(5, 5, 15, 0)');
+    darkness.addColorStop(0.58, 'rgba(5, 5, 15, 0.04)');
+    darkness.addColorStop(1, 'rgba(5, 5, 15, 0.94)');
+    ctx.fillStyle = darkness;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   }
 
   private renderParticles(ctx: CanvasRenderingContext2D) {
     this.particles.forEach((p) => {
+      if (
+        p.x < this.cameraX - 30 ||
+        p.x > this.cameraX + this.canvas.width + 30 ||
+        p.y < this.cameraY - 30 ||
+        p.y > this.cameraY + this.canvas.height + 30
+      ) {
+        return;
+      }
       ctx.save();
       ctx.globalAlpha = p.alpha;
 
@@ -2324,6 +3203,28 @@ export class GameEngine {
     ctx.lineTo(-b.size * 1.3, b.size * 0.6);
     ctx.closePath();
     ctx.fill();
+
+    // Kuyruk zayıf noktası: hasar alınabilen tek alan açıkça parıldar.
+    const weakPointPulse = 1 + Math.sin(performance.now() * 0.008) * 0.12;
+    ctx.save();
+    ctx.translate(-b.size * 1.08, 0);
+    ctx.scale(weakPointPulse, weakPointPulse);
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.2)';
+    ctx.strokeStyle = b.tailHitCooldown > 0 ? '#fb923c' : '#fde047';
+    ctx.lineWidth = Math.max(3, b.size * 0.045);
+    ctx.shadowColor = '#f59e0b';
+    ctx.shadowBlur = b.tailHitCooldown > 0 ? 5 : 18;
+    ctx.beginPath();
+    ctx.arc(0, 0, b.size * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fff7ed';
+    ctx.font = `900 ${Math.max(9, b.size * 0.1)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('ISIR', 0, 1);
+    ctx.restore();
 
     // Boss Gözü & İfadesi
     ctx.fillStyle = '#ffffff';
